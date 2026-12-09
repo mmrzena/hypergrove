@@ -79,6 +79,9 @@ export interface GitLabMergeRequest {
 	detailedMergeStatus?: string;
 	/** Creation timestamp (ISO) */
 	createdAt?: string;
+	hasConflicts?: boolean;
+	/** Comment count (user notes, not system notes) */
+	userNotesCount?: number;
 }
 
 /**
@@ -142,4 +145,8 @@ export interface MergeRequestStatus {
 	approvalsGiven: number;
 	/** Number of approvals required (0 when none are required) */
 	approvalsRequired: number;
+	/** GitLab's `detailed_merge_status` while open (e.g. `mergeable`, `ci_still_running`) */
+	mergeStatus?: string;
+	hasConflicts?: boolean;
+	notesCount?: number;
 }

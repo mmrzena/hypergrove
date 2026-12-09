@@ -316,6 +316,9 @@ export class GitLabPlugin extends BasePlugin {
 				status: deriveOpenStatus(selected, reviewers),
 				approvalsGiven: approvals.approvalsGiven,
 				approvalsRequired: approvals.approvalsRequired,
+				mergeStatus: selected.detailedMergeStatus,
+				hasConflicts: selected.hasConflicts,
+				notesCount: selected.userNotesCount,
 			};
 		} catch (error) {
 			if (error instanceof GitLabApiRequestError) {

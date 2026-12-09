@@ -1,5 +1,5 @@
-import { IAgentAdapter } from './types.js';
 import { AgentType } from '../storage/types.js';
+import { IAgentAdapter } from './types.js';
 
 /**
  * Registry for agent adapters

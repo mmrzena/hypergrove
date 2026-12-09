@@ -417,4 +417,24 @@ describe('GroveService.addWorktreeToGrove', () => {
 			).toThrow(/worktree not found/i);
 		});
 	});
+
+	describe('setWorktreeHerdrSpace', () => {
+		it('saves the Herdr space id on the matching worktree', () => {
+			const worktree: Worktree = {
+				name: 'feature',
+				repositoryName: 'test-repo',
+				repositoryPath: '/repos/test-repo',
+				worktreePath: '/groves/test-grove/feature-abcde',
+				branch: 'grove/feature',
+			};
+			vi.mocked(mockGrovesService.readGroveMetadata).mockReturnValue(createMockMetadata([worktree]));
+
+			const result = service.setWorktreeHerdrSpace('grove-1', worktree.worktreePath, 'w5');
+
+			expect(result.worktrees[0].herdrWorkspaceId).toBe('w5');
+			const savedMetadata = vi.mocked(mockGrovesService.writeGroveMetadata).mock
+				.calls[0][1] as GroveMetadata;
+			expect(savedMetadata.worktrees[0].herdrWorkspaceId).toBe('w5');
+		});
+	});
 });

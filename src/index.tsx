@@ -20,6 +20,7 @@ import {
 	openClaudeFromAsana,
 	parseArgs,
 	registerRepository,
+	resolveFocusGrove,
 	setupAgentHooks,
 	verifyAgentHooks,
 } from './commands/index.js';
@@ -163,6 +164,9 @@ if (command.cmd === 'help') {
 	);
 	console.log('  close-worktree <worktree-id> [--force]        Close a single worktree by its id');
 	console.log('  claude [grove-id]                             Open Claude CLI for a grove');
+	console.log(
+		'  focus [grove]                                 Open the UI for one grove (default: current folder)'
+	);
 	console.log(
 		'  claude-asana [worktree-id] [--asana <url>]    Launch background Claude from an Asana task (no editor)'
 	);
@@ -449,6 +453,17 @@ if (command.cmd === 'help') {
 		syncPluginDetached();
 	}
 
+	// Inside a grove's folder the UI opens on that grove alone; `grove focus` asks for it explicitly.
+	const focus = resolveFocusGrove(command.focus?.groveId, process.cwd());
+	if (focus && 'error' in focus) {
+		console.error('✗', focus.error);
+		process.exit(1);
+	}
+	if (command.focus && !focus) {
+		console.error('✗ Not inside a grove. Pass a grove id or name: grove focus <grove>');
+		process.exit(1);
+	}
+
 	// Clear terminal to give app full height
 	console.clear();
 	// Choose the initial screen:
@@ -458,7 +473,9 @@ if (command.cmd === 'help') {
 	//   trusted by direnv: a one-time trust prompt (the wizard never runs here)
 	// - otherwise: the normal home screen for the current context
 	let initialScreen: keyof Routes;
-	if (workspaceContext.type === 'global') {
+	if (focus) {
+		initialScreen = 'home';
+	} else if (workspaceContext.type === 'global') {
 		initialScreen = 'globalHome';
 	} else if (isFirstRun) {
 		initialScreen = 'setupWizard';
@@ -472,5 +489,12 @@ if (command.cmd === 'help') {
 			: 'home';
 	}
 	// Start the interactive UI
-	render(<App initialScreen={initialScreen} />, { incrementalRendering: true });
+	render(
+		<App
+			initialScreen={initialScreen}
+			focusGroveId={focus?.groveId}
+			focusWorktreePath={focus ? (command.focus?.worktreePath ?? process.cwd()) : undefined}
+		/>,
+		{ incrementalRendering: true }
+	);
 }

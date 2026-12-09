@@ -126,6 +126,28 @@ describe('GitLabPlugin merge request status', () => {
 		expect(result?.status).toBe('in_review');
 	});
 
+	it('passes mergeability and comment count through for an open MR', async () => {
+		setupFetch({
+			list: [
+				{
+					iid: 11,
+					web_url: 'u',
+					state: 'opened',
+					draft: false,
+					detailed_merge_status: 'discussions_not_resolved',
+					has_conflicts: true,
+					user_notes_count: 4,
+				},
+			],
+		});
+		const result = await plugin.getMergeRequestStatus(REMOTE, BRANCH);
+		expect(result).toMatchObject({
+			mergeStatus: 'discussions_not_resolved',
+			hasConflicts: true,
+			notesCount: 4,
+		});
+	});
+
 	it('derives open when there are no reviewers', async () => {
 		setupFetch({
 			list: [{ iid: 10, web_url: 'u', state: 'opened', draft: false }],

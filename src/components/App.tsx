@@ -6,6 +6,7 @@ import { MouseProvider, useMouse, useOnRelease } from '@ink-tools/ink-mouse';
 
 import { ServiceProvider, useService } from '../di/index.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
+import { FocusedGroveProvider } from '../navigation/FocusedGroveContext.js';
 import { NavigationProvider } from '../navigation/NavigationContext.js';
 import { Router } from '../navigation/Router.js';
 import type { Routes } from '../navigation/types.js';
@@ -116,18 +117,24 @@ function MouseControlGate({ children }: { children: React.ReactNode }) {
 interface AppProps {
 	/** Screen to launch into (e.g. 'home', 'globalHome', 'setupWizard') */
 	initialScreen?: keyof Routes;
+	/** Show only this grove (`grove focus`, or Grove started inside a grove's folder). */
+	focusGroveId?: string;
+	/** In focus mode, select the worktree containing this path on start. */
+	focusWorktreePath?: string;
 }
 
-export function App({ initialScreen = 'home' }: AppProps) {
+export function App({ initialScreen = 'home', focusGroveId, focusWorktreePath }: AppProps) {
 	return (
 		<ServiceProvider>
 			<UpdateStatusProvider>
 				<AgentSessionsProvider>
-					<NavigationProvider initialScreen={initialScreen}>
-						<MouseControlGate>
-							<AppContent />
-						</MouseControlGate>
-					</NavigationProvider>
+					<FocusedGroveProvider groveId={focusGroveId} worktreePath={focusWorktreePath}>
+						<NavigationProvider initialScreen={initialScreen}>
+							<MouseControlGate>
+								<AppContent />
+							</MouseControlGate>
+						</NavigationProvider>
+					</FocusedGroveProvider>
 				</AgentSessionsProvider>
 			</UpdateStatusProvider>
 		</ServiceProvider>

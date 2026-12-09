@@ -171,11 +171,14 @@ export function AgentSessionRow({
 	cursor,
 	selected = false,
 	suffix,
+	title,
 }: {
 	session: ClaudeAgentInfo;
 	cursor?: React.ReactNode;
 	selected?: boolean;
 	suffix?: string;
+	/** The session's topic, from Claude's own title for it */
+	title?: string;
 }) {
 	const { status, label } = agentDisplayStatus(session);
 	return (
@@ -197,6 +200,11 @@ export function AgentSessionRow({
 			{session.name && suffix && (
 				<Box flexShrink={0}>
 					<Text dimColor> · {suffix}</Text>
+				</Box>
+			)}
+			{title && (
+				<Box flexShrink={1} marginLeft={2}>
+					<Text wrap="truncate-end">{title}</Text>
 				</Box>
 			)}
 		</Box>

@@ -55,7 +55,7 @@ export type ParsedCommand =
 	| { cmd: 'setup-hooks'; agentType: string }
 	| { cmd: 'verify-hooks'; agentType: string }
 	| { cmd: 'skill'; action: 'install' | 'status' | 'update' | 'uninstall' }
-	| { cmd: 'ui' }
+	| { cmd: 'ui'; focus?: { groveId?: string; worktreePath?: string } }
 	| { cmd: 'error'; lines: string[] };
 
 /**
@@ -122,6 +122,10 @@ export function parseArgs(argv: string[]): ParsedCommand {
 		return { cmd: 'claude', groveId: argv[1] };
 	}
 
+	if (argv[0] === 'focus') {
+		return parseFocus(argv.slice(1));
+	}
+
 	if (argv[0] === 'list') {
 		return { cmd: 'list', json: argv.includes('--json') };
 	}
@@ -160,6 +164,21 @@ export function parseArgs(argv: string[]): ParsedCommand {
 	}
 
 	return { cmd: 'ui' };
+}
+
+/**
+ * Parse `focus [grove] [--worktree <path>]`. `--worktree` names the worktree to select on start
+ * (the Herdr space Grove opens for a worktree passes its own).
+ */
+function parseFocus(focusArgs: string[]): ParsedCommand {
+	const flagIndex = focusArgs.indexOf('--worktree');
+	const worktreePath = flagIndex === -1 ? undefined : focusArgs[flagIndex + 1];
+	if (flagIndex !== -1 && worktreePath === undefined) {
+		return { cmd: 'error', lines: ['Missing value for --worktree'] };
+	}
+	const rest =
+		flagIndex === -1 ? focusArgs : focusArgs.filter((_, i) => i < flagIndex || i > flagIndex + 1);
+	return { cmd: 'ui', focus: { groveId: rest[0], worktreePath } };
 }
 
 /**

@@ -97,6 +97,24 @@ The same repository can appear in many worktrees of one grove — that's the nor
 way to split a task into parallel branches. Branch names are generated
 automatically.
 
+### One grove per Herdr space
+
+Inside [Herdr](https://herdr.dev), the **Open in Herdr Space** worktree action opens the
+worktree as its own Herdr space (a sidebar entry), or switches to it when it is already
+open. The space's first tab runs `grove focus <grove>`, a Grove view of that one grove,
+and Grove's **Launch Claude** and **Open in Terminal** open their tabs in that space.
+Closing the worktree (or its grove) in Grove closes the space too.
+
+- `grove focus [grove]` — open the UI on one grove (id or name). Without a grove it uses
+  the grove the current folder is in; plain `grove` started inside a grove's folder does
+  the same. It has no Sessions tab or agent summary, since Herdr's sidebar lists the agents.
+  `G` switches to the full grove list. `--worktree <path>` selects that worktree on
+  start.
+
+The worktree detail shows commits ahead/behind the main branch, unpushed commits, the last
+commit, changed files, the MR's merge status and comments, whether it has a Herdr space, and
+each Claude session's title.
+
 ### Launching Claude for a worktree
 
 Grove can open a Claude session scoped to a worktree's working directory:

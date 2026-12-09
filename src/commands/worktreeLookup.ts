@@ -3,6 +3,7 @@
  */
 import type { IGrovesService } from '../storage/GrovesService.js';
 import type { GroveMetadata, GroveReference, Worktree } from '../storage/types.js';
+import { isPathInside } from '../utils/pathInside.js';
 
 export type WorktreeMatch = {
 	groveRef: GroveReference;
@@ -56,4 +57,16 @@ export function findGroveByIdOrName(
 	}
 
 	return { error: `Grove '${identifier}' not found. Run 'grove list' to see groves.` };
+}
+
+/**
+ * Find which grove the current directory belongs to
+ * Compares cwd against all known grove paths from the groves index
+ * Works at any depth within a grove folder
+ */
+export function findGroveForPath(
+	resolvedCwd: string,
+	groves: GroveReference[]
+): GroveReference | null {
+	return groves.find((grove) => isPathInside(resolvedCwd, grove.path)) ?? null;
 }

@@ -178,14 +178,25 @@ Terminal launching (both "Open terminal" and "Open/Attach Claude") is driven by 
 - `adapters.ts` — `ALL_TERMINAL_ADAPTERS`, in preference order. Multi-tab: konsole
   & kitty (session files), gnome-terminal (`--tab`), iTerm2 (AppleScript). Everything
   else (alacritty, ghostty, wezterm, xterm, Terminal.app, Windows Terminal, cmd, …)
-  is best-effort single-window. `herdr` opens a new tab in the Herdr workspace Grove runs in
-  (`herdr tab create` + `herdr pane run`); it is offered only inside a Herdr session
+  is best-effort single-window. `herdr` opens a new tab (`herdr tab create` + `herdr pane run`)
+  in the worktree's own Herdr space when one is open, else in the Herdr workspace Grove runs in;
+  it is offered only inside a Herdr session
   (`HERDR_ENV=1`), where it also wins over `selectedTerminal` (`resolveTerminalId` /
   `resolveSelectedTerminal`), since that setting is global. `custom` is a user-supplied command escape
   hatch.
 - `registry.ts` — `getAdapter`, `adaptersForPlatform`, `detectAvailableTerminalIds`
   (platform + `commandExists`, or `isAvailable()` override for app-based terminals),
   `getTerminalDisplayName`, and `commandToTerminalId` (legacy-settings migration).
+
+- `herdrSpace.ts` — one Herdr space (workspace) per worktree: `openWorktreeSpace` (the
+  **Open in Herdr Space** action) focuses the worktree's space or creates it with
+  `herdr workspace create --cwd` (never `herdr worktree create/open`; Grove owns the git
+  worktree) and runs `grove focus <grove>` in its first tab. A space is found by its label (the
+  worktree folder name) plus a pane whose cwd is inside the worktree, never a parent repo's
+  space. Grove saves the id it created on `Worktree.herdrWorkspaceId`, and
+  `GroveService.closeWorktree/closeGrove` close only those saved spaces that still match
+  (`findOwnedWorktreeSpaces` + `closeHerdrSpaces`). The space Grove itself runs in is closed
+  by a detached, delayed `herdr workspace close` so the result screen can render first.
 
 Consumers: `TerminalService` (module functions, registry-backed: `detectAvailableTerminals`,
 `resolveTerminalId`, `openTerminalInPath`), `SessionLauncherService` (resolves
@@ -238,6 +249,31 @@ derived from the context, so the trust check happens at startup instead: when
 it asked about in `Settings.direnvWhitelistPromptedFolder` (per-context) so a
 decline is not re-prompted on the next launch — accepting whitelists the folder,
 which suppresses the prompt on its own.
+
+## Focus mode (one grove)
+
+`grove focus [grove]` (id or name; default: the grove the cwd is in), or plain `grove`
+started inside a grove's folder, opens the UI on that grove alone (`resolveFocusGrove` in
+`src/commands/focus.ts`, passed to `App` as `focusGroveId`). `FocusedGroveContext`
+(`src/navigation/`) holds the focused id; `HomeScreen` scopes its groves to it, drops the
+Groves pane and the adoptable scan, and has no Sessions view: Herdr's sidebar lists the agents, so
+`HomeTabs` drops the Sessions tab and `StatusBar` hides the agent summary.
+In `GrovePanes`, `esc` no longer leaves the grove and `G` (`onShowAllGroves`) leaves focus
+mode for the full list. When the focused grove is closed, Grove shows a message and exits.
+`--worktree <path>` (passed by the Herdr space command; otherwise the cwd) selects the worktree
+containing that path on start, and the grove's `## Purpose` from CONTEXT.md is shown under the
+tabs (`parseGrovePurpose`).
+
+The worktree detail pane (all modes) also shows, for the selected worktree: commits ahead of /
+behind the main branch (prefers `origin/<main>`) and unpushed commits, the last commit, the first
+changed files (`GitService.getBranchDetails` via `useBranchDetails`), the MR's mergeability and
+comment count (`MergeabilityCell`, from `detailed_merge_status` / `has_conflicts` /
+`user_notes_count`), and whether it has a Herdr space (`useWorktreeSpaces`; `◆` this space, `◇`
+open elsewhere). Claude session rows show the session's title, read from the tail of its
+transcript (`custom-title` from /rename wins over `ai-title`; `utils/claudeSessionTitle.ts`).
+Detection uses the current context's `groves.json`, so a worktree whose main repo resolves
+to a different context than its grove (e.g. a global grove) is not auto-detected; the Herdr
+space command runs `grove focus` from the launching Grove's cwd for this reason.
 
 ## Claude Session Tracking
 

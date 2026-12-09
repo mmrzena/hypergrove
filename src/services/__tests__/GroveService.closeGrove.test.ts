@@ -7,6 +7,7 @@ import type { IGroveConfigService } from '../../storage/GroveConfigService.js';
 import type { IGrovesService } from '../../storage/GrovesService.js';
 import type { ISettingsService } from '../../storage/SettingsService.js';
 import type { GroveMetadata, GroveReference, Worktree } from '../../storage/types.js';
+import { closeHerdrSpaces, findOwnedWorktreeSpaces } from '../../terminals/herdrSpace.js';
 import type { IContextService } from '../ContextService.js';
 import type { IFileService } from '../FileService.js';
 import type { IGitService } from '../GitService.js';
@@ -37,6 +38,11 @@ vi.mock('fs', () => {
 vi.mock('child_process', async (importOriginal) => ({
 	...(await importOriginal<typeof import('child_process')>()),
 	spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
+}));
+
+vi.mock('../../terminals/herdrSpace.js', () => ({
+	findOwnedWorktreeSpaces: vi.fn(() => []),
+	closeHerdrSpaces: vi.fn(),
 }));
 
 function backgroundDeletedPaths(): string[] {
@@ -334,5 +340,30 @@ describe('GroveService.closeGrove', () => {
 		const targets = backgroundDeletedPaths();
 		expect(targets).toHaveLength(2);
 		expect(targets.some((p) => /^\/elsewhere\/\.adopted\.deleting-\d+$/.test(p))).toBe(true);
+	});
+
+	it('closes the Herdr spaces of its open worktrees', async () => {
+		const open = createMockWorktree({ herdrWorkspaceId: 'w5' });
+		const closed = createMockWorktree({
+			worktreePath: '/groves/test-grove/old.worktree',
+			herdrWorkspaceId: 'w6',
+			closed: true,
+		});
+		vi.mocked(mockGrovesService.removeGroveFromIndex).mockReturnValue(createMockGroveRef());
+		vi
+			.mocked(mockGrovesService.readGroveMetadata)
+			.mockReturnValue(createMockMetadata([open, closed]));
+		vi.mocked(mockGitService.removeWorktree).mockResolvedValue({
+			success: true,
+			stdout: '',
+			stderr: '',
+			exitCode: 0,
+		});
+		vi.mocked(findOwnedWorktreeSpaces).mockReturnValue(['w5']);
+
+		await service.closeGrove('grove-1');
+
+		expect(findOwnedWorktreeSpaces).toHaveBeenCalledWith([open]);
+		expect(closeHerdrSpaces).toHaveBeenCalledWith(['w5']);
 	});
 });

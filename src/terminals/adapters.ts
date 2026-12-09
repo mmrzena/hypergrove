@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import type { TerminalId, TerminalSettings } from '../storage/types.js';
+import { findWorktreeSpace, isInsideHerdr, worktreeSpaceLabel } from './herdrSpace.js';
 import type { ClaudeLaunchContext, TerminalAdapter, TerminalSpawnSpec } from './types.js';
 
 /**
@@ -193,8 +194,8 @@ const ghosttyAdapter: TerminalAdapter = {
 };
 
 // ── Herdr (terminal workspace manager) via its socket CLI ──────────────────────
-// Each session opens as a new tab in the Herdr workspace Grove itself runs in, so
-// it lands next to the Grove tab instead of in a separate terminal window.
+// Each session opens as a new tab in the worktree's own Herdr space when one is open,
+// else in the Herdr workspace Grove itself runs in, next to the Grove tab.
 
 /**
  * Creates the tab, then (when a command is given as $3) runs it in the tab's
@@ -204,25 +205,28 @@ const ghosttyAdapter: TerminalAdapter = {
  */
 const HERDR_TAB_SCRIPT = [
 	'herdr="${HERDR_BIN_PATH:-herdr}"',
-	'out=$("$herdr" tab create --cwd "$1" --label "$2" --focus' +
-		' ${HERDR_WORKSPACE_ID:+--workspace "$HERDR_WORKSPACE_ID"}) || exit 1',
+	'ws="${4:-$HERDR_WORKSPACE_ID}"',
+	'out=$("$herdr" tab create --cwd "$1" --label "$2" --focus ${ws:+--workspace "$ws"}) || exit 1',
 	'[ -n "$3" ] || exit 0',
 	`pane=$(printf '%s' "$out" | sed -n 's/.*"pane_id" *: *"\\([^"]*\\)".*/\\1/p')`,
 	'[ -n "$pane" ] && "$herdr" pane run "$pane" "$3"',
 ].join('\n');
 
-/** Whether Grove itself runs inside a Herdr pane (Herdr sets this in every pane). */
-export function isInsideHerdr(): boolean {
-	return process.env.HERDR_ENV === '1';
-}
-
 /** Spawn spec for a new Herdr tab in `workingDir`, running `command` if given. */
 function herdrTab(workingDir: string, command?: string): TerminalSpawnSpec {
-	const label = path.basename(workingDir) || workingDir;
+	const label = worktreeSpaceLabel(workingDir);
 	return {
 		command: 'bash',
-		// 'grove-herdr' fills $0, so the script sees dir/label/command as $1/$2/$3.
-		args: ['-c', HERDR_TAB_SCRIPT, 'grove-herdr', workingDir, label, command ?? ''],
+		// 'grove-herdr' fills $0, so the script sees dir/label/command/workspace as $1..$4.
+		args: [
+			'-c',
+			HERDR_TAB_SCRIPT,
+			'grove-herdr',
+			workingDir,
+			label,
+			command ?? '',
+			findWorktreeSpace(workingDir) ?? '',
+		],
 	};
 }
 

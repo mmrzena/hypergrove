@@ -1,5 +1,5 @@
-import * as path from 'path';
 import { Volume, createFsFromVolume } from 'memfs';
+import * as path from 'path';
 
 /**
  * Create a new in-memory filesystem volume for testing
@@ -32,7 +32,7 @@ export function createMockGitRepo(vol: Volume, basePath: string): string {
 	// Create a basic git config file
 	vol.writeFileSync(
 		path.join(repoPath, '.git', 'config'),
-		'[core]\n\trepositoryformatversion = 0\n',
+		'[core]\n\trepositoryformatversion = 0\n'
 	);
 
 	return repoPath;

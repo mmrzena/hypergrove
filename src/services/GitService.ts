@@ -1,9 +1,12 @@
 import { spawn } from 'child_process';
 
 import type {
+	BranchDetails,
 	BranchUpstreamStatus,
+	ChangedFile,
 	FileChangeStats,
 	GitCommandResult,
+	LastCommit,
 	UpstreamTracking,
 	WorktreeInfo,
 	WorktreeStatus,
@@ -11,6 +14,7 @@ import type {
 
 // Re-export types for convenience
 export type {
+	BranchDetails,
 	BranchUpstreamStatus,
 	GitCommandResult,
 	UpstreamTracking,
@@ -22,7 +26,55 @@ export type {
 // untracked cache, stored in the worktree's index, cuts repeat calls by ~10x.
 const STATUS_PORCELAIN_ARGS = ['-c', 'core.untrackedCache=true', 'status', '--porcelain'];
 
+const BASE_REF_CANDIDATES = ['origin/master', 'origin/main', 'master', 'main'];
+
 const NO_UPSTREAM: UpstreamTracking = { status: 'none', ahead: 0 };
+
+const FIELD_SEPARATOR = '\x1f';
+
+/** Parse `git rev-list --left-right --count <base>...HEAD` (left = base, right = HEAD). */
+export function parseAheadBehind(output: string): { ahead: number; behind: number } {
+	const [behind = '0', ahead = '0'] = output.trim().split(/\s+/);
+	return { ahead: parseInt(ahead, 10) || 0, behind: parseInt(behind, 10) || 0 };
+}
+
+// Parses `git status --porcelain` (v1). Not by column: command output is trimmed, which eats the
+// leading space of a first line like ` M file`.
+export function parseChangedFiles(output: string): ChangedFile[] {
+	return output.split('\n').flatMap((line) => {
+		const match = /^\s*(\S{1,2})\s+(.+)$/.exec(line);
+		return match ? [{ status: match[1], path: match[2] }] : [];
+	});
+}
+
+export function countChangedFiles(files: ChangedFile[]): FileChangeStats {
+	const stats = { modified: 0, added: 0, deleted: 0, untracked: 0, total: files.length };
+	for (const { status } of files) {
+		if (status === '??') {
+			stats.untracked++;
+		} else if (/[MRC]/.test(status)) {
+			stats.modified++;
+		} else if (status.includes('A')) {
+			stats.added++;
+		} else if (status.includes('D')) {
+			stats.deleted++;
+		} else {
+			// Other codes (e.g. U for unmerged) count as modified.
+			stats.modified++;
+		}
+	}
+	return stats;
+}
+
+/** Parse `git log -1 --format=%s%x1f%cr`. */
+export function parseLastCommit(output: string): LastCommit | null {
+	const line = output.trim();
+	if (!line) {
+		return null;
+	}
+	const [subject, relativeDate = ''] = line.split(FIELD_SEPARATOR);
+	return { subject, relativeDate };
+}
 
 /**
  * Parse `git for-each-ref --format=%(upstream)%09%(upstream:track)` output for one branch.
@@ -68,6 +120,7 @@ export interface IGitService {
 	revParse(repoPath: string, ref: string): Promise<GitCommandResult>;
 	getBranchUpstreamStatus(repoPath: string): Promise<BranchUpstreamStatus>;
 	getWorktreeStatus(repoPath: string): Promise<WorktreeStatus>;
+	getBranchDetails(repoPath: string): Promise<BranchDetails>;
 	getRemoteUrl(repoPath: string, remote?: string): Promise<string | null>;
 	pruneRemote(repoPath: string, remote?: string): Promise<GitCommandResult>;
 }
@@ -77,6 +130,8 @@ export interface IGitService {
  * All methods accept repoPath as first argument for flexibility and testability
  */
 export class GitService implements IGitService {
+	private readonly baseRefCache = new Map<string, Promise<string | null>>();
+
 	/**
 	 * Execute a git command using spawn
 	 * @param repoPath - Repository root path (cwd for the command)
@@ -318,34 +373,7 @@ export class GitService implements IGitService {
 	 */
 	async getFileChangeStats(repoPath: string): Promise<FileChangeStats> {
 		const result = await this.executeGitCommand(repoPath, STATUS_PORCELAIN_ARGS);
-
-		if (!result.success || !result.stdout) {
-			return { modified: 0, added: 0, deleted: 0, untracked: 0, total: 0 };
-		}
-
-		const lines = result.stdout.split('\n').filter((line) => line.length > 0);
-		let modified = 0;
-		let added = 0;
-		let deleted = 0;
-		let untracked = 0;
-
-		for (const line of lines) {
-			const status = line.substring(0, 2);
-			if (status === '??') {
-				untracked++;
-			} else if (status.includes('M') || status.includes('R') || status.includes('C')) {
-				modified++;
-			} else if (status.includes('A')) {
-				added++;
-			} else if (status.includes('D')) {
-				deleted++;
-			} else {
-				// Other status codes (like 'U' for unmerged) count as modified
-				modified++;
-			}
-		}
-
-		return { modified, added, deleted, untracked, total: lines.length };
+		return countChangedFiles(result.success ? parseChangedFiles(result.stdout) : []);
 	}
 
 	/**
@@ -505,6 +533,61 @@ export class GitService implements IGitService {
 			})(),
 		]);
 		return { fileStats, ...branchState };
+	}
+
+	async getBranchDetails(repoPath: string): Promise<BranchDetails> {
+		const branch = await this.getCurrentBranch(repoPath);
+		const [tracking, baseRef, log, status] = await Promise.all([
+			this.getUpstreamTracking(repoPath, branch),
+			this.resolveBaseRef(repoPath, branch),
+			this.executeGitCommand(repoPath, ['log', '-1', '--format=%s%x1f%cr']),
+			this.executeGitCommand(repoPath, STATUS_PORCELAIN_ARGS),
+		]);
+		const counts = baseRef
+			? await this.executeGitCommand(repoPath, [
+					'rev-list',
+					'--left-right',
+					'--count',
+					`${baseRef}...HEAD`,
+				])
+			: null;
+		const { ahead, behind } = counts?.success
+			? parseAheadBehind(counts.stdout)
+			: { ahead: 0, behind: 0 };
+		return {
+			baseRef,
+			aheadOfBase: ahead,
+			behindBase: behind,
+			unpushed: tracking.status === 'active' ? tracking.ahead : null,
+			lastCommit: log.success ? parseLastCommit(log.stdout) : null,
+			changedFiles: status.success ? parseChangedFiles(status.stdout) : [],
+		};
+	}
+
+	// Prefers the remote main branch: a worktree setup often has a stale or no local one.
+	// Cached per repo, since the main branch doesn't change while Grove runs.
+	private resolveBaseRef(repoPath: string, branch: string): Promise<string | null> {
+		let base = this.baseRefCache.get(repoPath);
+		if (!base) {
+			base = this.findBaseRef(repoPath);
+			this.baseRefCache.set(repoPath, base);
+		}
+		return base.then((ref) => (ref && ref.replace(/^origin\//, '') !== branch ? ref : null));
+	}
+
+	private async findBaseRef(repoPath: string): Promise<string | null> {
+		for (const ref of BASE_REF_CANDIDATES) {
+			const found = await this.executeGitCommand(repoPath, [
+				'rev-parse',
+				'--verify',
+				'--quiet',
+				`refs/${ref.startsWith('origin/') ? 'remotes' : 'heads'}/${ref}`,
+			]);
+			if (found.success) {
+				return ref;
+			}
+		}
+		return null;
 	}
 
 	private async getUpstreamTracking(

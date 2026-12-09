@@ -52,7 +52,7 @@ export function getMarketplaceSourcePath(): string | null {
 }
 
 /** Claude Code config dir: `$CLAUDE_CONFIG_DIR` or `~/.claude`. */
-function getClaudeConfigDir(): string {
+export function getClaudeConfigDir(): string {
 	return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
 }
 

@@ -3,6 +3,8 @@ import path from 'path';
 import { getContainer } from '../di/index.js';
 import { GrovesServiceToken, SessionLauncherServiceToken } from '../services/tokens.js';
 import type { GroveMetadata, GroveReference, Worktree } from '../storage/types.js';
+import { isPathInside } from '../utils/pathInside.js';
+import { findGroveForPath } from './worktreeLookup.js';
 
 /**
  * Result of grove claude command
@@ -13,44 +15,11 @@ export interface ClaudeResult {
 }
 
 /**
- * Find which grove the current directory belongs to
- * Compares cwd against all known grove paths from the groves index
- * Works at any depth within a grove folder
- */
-export function findGroveForPath(
-	resolvedCwd: string,
-	groves: GroveReference[]
-): GroveReference | null {
-	// Ensure cwd ends with separator for accurate prefix matching
-	const cwdWithSep = resolvedCwd.endsWith(path.sep) ? resolvedCwd : resolvedCwd + path.sep;
-
-	for (const grove of groves) {
-		const grovePathWithSep = grove.path.endsWith(path.sep) ? grove.path : grove.path + path.sep;
-		// Check if cwd is the grove path or inside it
-		if (resolvedCwd === grove.path || cwdWithSep.startsWith(grovePathWithSep)) {
-			return grove;
-		}
-	}
-	return null;
-}
-
-/**
  * Find which worktree matches the current directory
  * Returns the worktree if we're inside one, null otherwise
  */
 export function findCurrentWorktree(resolvedCwd: string, metadata: GroveMetadata): Worktree | null {
-	const cwdWithSep = resolvedCwd.endsWith(path.sep) ? resolvedCwd : resolvedCwd + path.sep;
-
-	for (const worktree of metadata.worktrees) {
-		const worktreePathWithSep = worktree.worktreePath.endsWith(path.sep)
-			? worktree.worktreePath
-			: worktree.worktreePath + path.sep;
-		// Check if cwd is the worktree path or inside it
-		if (resolvedCwd === worktree.worktreePath || cwdWithSep.startsWith(worktreePathWithSep)) {
-			return worktree;
-		}
-	}
-	return null;
+	return metadata.worktrees.find((w) => isPathInside(resolvedCwd, w.worktreePath)) ?? null;
 }
 
 /**

@@ -366,6 +366,12 @@ export interface Worktree {
 	 */
 	bgSessionName?: string;
 	/**
+	 * Id of the Herdr space Grove opened for this worktree. Grove closes that space with the
+	 * worktree only while the id still names a space with the worktree's label and folder
+	 * (Herdr reuses ids after a restart).
+	 */
+	herdrWorkspaceId?: string;
+	/**
 	 * Whether this worktree already existed (created outside Grove, e.g. with
 	 * plain `git worktree add`) and was adopted via `adopt-worktree`. Adopted
 	 * worktrees keep their original folder and branch instead of the grove's

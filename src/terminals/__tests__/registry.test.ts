@@ -100,7 +100,7 @@ describe('terminal registry', () => {
 			const spec = adapter.openTerminal('/work/my-worktree');
 			expect(spec.command).toBe('bash');
 			expect(spec.args[1]).toContain('tab create --cwd "$1" --label "$2" --focus');
-			expect(spec.args.slice(3)).toEqual(['/work/my-worktree', 'my-worktree', '']);
+			expect(spec.args.slice(3)).toEqual(['/work/my-worktree', 'my-worktree', '', '']);
 		});
 
 		it('runs the Claude command in the new tab', () => {
@@ -114,7 +114,12 @@ describe('terminal registry', () => {
 				sessionToken: 't',
 			});
 			expect(spec.args[1]).toContain('pane run "$pane" "$3"');
-			expect(spec.args.slice(3)).toEqual(['/work/my worktree', 'my worktree', 'claude --name "x y"']);
+			expect(spec.args.slice(3)).toEqual([
+				'/work/my worktree',
+				'my worktree',
+				'claude --name "x y"',
+				'',
+			]);
 		});
 
 		it('is the preferred adapter', () => {

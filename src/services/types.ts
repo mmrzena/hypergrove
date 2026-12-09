@@ -43,6 +43,34 @@ export interface FileChangeStats {
  */
 export type BranchUpstreamStatus = 'active' | 'gone' | 'none';
 
+export interface ChangedFile {
+	/** Porcelain XY status code, trimmed (e.g. `M`, `A`, `??`, `R`) */
+	status: string;
+	path: string;
+}
+
+export interface LastCommit {
+	subject: string;
+	/** Committer date relative to now, as git prints it (e.g. `3 hours ago`) */
+	relativeDate: string;
+}
+
+/**
+ * Branch details shown for the selected worktree (heavier than {@link WorktreeStatus}).
+ */
+export interface BranchDetails {
+	/** Ref the branch is compared to (`origin/main`, `master`, …); null when there is none */
+	baseRef: string | null;
+	/** Commits on the branch that are not on `baseRef` */
+	aheadOfBase: number;
+	/** Commits on `baseRef` that are not on the branch */
+	behindBase: number;
+	/** Commits not yet on the upstream; null when the branch has no upstream */
+	unpushed: number | null;
+	lastCommit: LastCommit | null;
+	changedFiles: ChangedFile[];
+}
+
 /**
  * The current branch's upstream, as reported by `git for-each-ref`
  */

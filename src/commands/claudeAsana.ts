@@ -10,7 +10,8 @@ import {
 import type { IGrovesService } from '../storage/GrovesService.js';
 import type { GroveMetadata, Worktree } from '../storage/types.js';
 import { parseAsanaTaskUrl } from '../utils/index.js';
-import { findCurrentWorktree, findGroveForPath } from './claude.js';
+import { findCurrentWorktree } from './claude.js';
+import { findGroveForPath } from './worktreeLookup.js';
 import { findOpenWorktreeById } from './worktreeLookup.js';
 
 /**

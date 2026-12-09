@@ -45,27 +45,34 @@ export function HomeTabs({
 	groveCount,
 	sessionCount,
 	onChange,
+	groveLabel = 'Groves',
 }: {
 	view: HomeView;
 	groveCount: number;
-	sessionCount: number;
+	/** Omitted in focus mode: Herdr lists the agents, so there is no Sessions tab. */
+	sessionCount?: number;
 	onChange: (view: HomeView) => void;
+	groveLabel?: string;
 }) {
 	return (
 		<Box height={HOME_TABS_ROWS} paddingX={1} gap={2} flexShrink={0}>
 			<Tab
-				label="Groves"
+				label={groveLabel}
 				count={groveCount}
 				active={view === 'groves'}
 				onPress={() => onChange('groves')}
 			/>
-			<Tab
-				label="Sessions"
-				count={sessionCount}
-				active={view === 'sessions'}
-				onPress={() => onChange('sessions')}
-			/>
-			<Text dimColor>tab to switch</Text>
+			{sessionCount !== undefined && (
+				<>
+					<Tab
+						label="Sessions"
+						count={sessionCount}
+						active={view === 'sessions'}
+						onPress={() => onChange('sessions')}
+					/>
+					<Text dimColor>tab to switch</Text>
+				</>
+			)}
 		</Box>
 	);
 }

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 
-import { Box, useInput } from 'ink';
+import { Box, Text, useApp, useInput } from 'ink';
 
 import { useAgentSessions } from '../components/AgentSessionsContext.js';
 import { GroveList, type HomeListItem } from '../components/home/GroveList.js';
@@ -15,11 +15,19 @@ import { PANE_BORDER_ROWS, Pane, homeLayout } from '../components/ui/Pane.js';
 import { cycleIndex } from '../components/ui/SelectableRows.js';
 import { useService } from '../di/index.js';
 import { useScreenSize } from '../hooks/useTerminalSize.js';
+import { useFocusedGrove } from '../navigation/FocusedGroveContext.js';
 import type { HomeView } from '../navigation/types.js';
 import { useNavigation } from '../navigation/useNavigation.js';
+import { parseGrovePurpose } from '../services/ContextService.js';
 import { findAdoptableWorktrees } from '../services/adoptableWorktrees.js';
-import { GitServiceToken, GrovesServiceToken, RepositoryServiceToken } from '../services/tokens.js';
+import {
+	ContextServiceToken,
+	GitServiceToken,
+	GrovesServiceToken,
+	RepositoryServiceToken,
+} from '../services/tokens.js';
 import { agentsForWorktree } from '../utils/claudeAgents.js';
+import { isPathInside } from '../utils/pathInside.js';
 
 interface HomeScreenProps {
 	selectedGroveId?: string;
@@ -29,6 +37,21 @@ interface HomeScreenProps {
 }
 
 const PREVIEW_SETTLE_MS = 150;
+const FOCUS_GONE_EXIT_MS = 1500;
+const PURPOSE_ROWS = 1;
+
+function FocusedGroveGone() {
+	const { exit } = useApp();
+	useEffect(() => {
+		const timer = setTimeout(exit, FOCUS_GONE_EXIT_MS);
+		return () => clearTimeout(timer);
+	}, [exit]);
+	return (
+		<Box padding={1}>
+			<Text>This grove was closed. Exiting…</Text>
+		</Box>
+	);
+}
 
 function previewTitle(item: HomeListItem | undefined): string {
 	if (item?.kind === 'grove') {
@@ -39,18 +62,31 @@ function previewTitle(item: HomeListItem | undefined): string {
 
 export function HomeScreen({
 	selectedGroveId,
-	view = 'groves',
+	view: requestedView = 'groves',
 	selectedSessionId,
 	groveFocus,
 }: HomeScreenProps) {
-	const inGrove = groveFocus !== undefined;
+	const focusedGrove = useFocusedGrove();
+	const focusedId = focusedGrove.groveId;
+	const view = focusedId ? 'groves' : requestedView;
+	const inGrove = groveFocus !== undefined || focusedId !== null;
 	const { navigate, replace, goBack, canGoBack } = useNavigation();
 	const { columns, rows } = useScreenSize();
 
 	const grovesService = useService(GrovesServiceToken);
 	const gitService = useService(GitServiceToken);
 	const repositoryService = useService(RepositoryServiceToken);
-	const [groves] = useState(() => grovesService.getAllGroves());
+	const [allGroves] = useState(() => grovesService.getAllGroves());
+	const groves = useMemo(
+		() => (focusedId ? allGroves.filter((g) => g.id === focusedId) : allGroves),
+		[allGroves, focusedId]
+	);
+	const contextService = useService(ContextServiceToken);
+	const focusedPurpose = useMemo(() => {
+		const focusedPath = focusedId ? groves[0]?.path : undefined;
+		const markdown = focusedPath ? contextService.readContextFile(focusedPath) : null;
+		return markdown ? parseGrovePurpose(markdown) : null;
+	}, [focusedId, groves, contextService]);
 	const groveWorktrees = useMemo(
 		() =>
 			groves.map((grove) => {
@@ -63,6 +99,9 @@ export function HomeScreen({
 
 	const [adoptableCount, setAdoptableCount] = useState(0);
 	useEffect(() => {
+		if (focusedId) {
+			return;
+		}
 		let cancelled = false;
 		void findAdoptableWorktrees(
 			gitService,
@@ -76,7 +115,7 @@ export function HomeScreen({
 		return () => {
 			cancelled = true;
 		};
-	}, [gitService, grovesService, repositoryService]);
+	}, [gitService, grovesService, repositoryService, focusedId]);
 
 	const { sessions: agentSessions } = useAgentSessions();
 
@@ -118,7 +157,6 @@ export function HomeScreen({
 
 	const current = items[clampedIndex];
 	const currentGroveId = current?.kind === 'grove' ? current.grove.id : undefined;
-	const liveSessionCount = agentSessions.filter((s) => s.presence !== 'suspended').length;
 
 	const enterGrove = (groveId: string) => replace('groveDetail', { groveId });
 	const focusGroves = (groveId = currentGroveId) =>
@@ -182,15 +220,36 @@ export function HomeScreen({
 		return menu.modal;
 	}
 
-	const paneHeight = homeBodyHeight(rows);
+	const paneHeight = homeBodyHeight(rows) - (focusedPurpose ? PURPOSE_ROWS : 0);
 	const layout = homeLayout(columns);
+
+	const focusedEntry = focusedId && items[0]?.kind === 'grove' ? items[0] : undefined;
+	if (focusedId && !focusedEntry) {
+		return <FocusedGroveGone />;
+	}
+	const liveSessionCount = agentSessions.filter((s) => s.presence !== 'suspended').length;
+
 	const tabs = (
 		<HomeTabs
 			view={view}
-			groveCount={groves.length}
-			sessionCount={liveSessionCount}
+			groveLabel={focusedEntry?.grove.name}
+			groveCount={focusedEntry ? focusedEntry.openWorktrees.length : groves.length}
+			sessionCount={focusedId ? undefined : liveSessionCount}
 			onChange={showView}
 		/>
+	);
+
+	const header = (
+		<>
+			{tabs}
+			{focusedPurpose && (
+				<Box height={PURPOSE_ROWS} paddingX={1}>
+					<Text dimColor wrap="truncate-end">
+						{focusedPurpose}
+					</Text>
+				</Box>
+			)}
+		</>
 	);
 
 	if (view === 'sessions') {
@@ -246,7 +305,7 @@ export function HomeScreen({
 	);
 	const renderFrame = (body: React.ReactNode, hints: KeyHintItem[]) => (
 		<Box flexDirection="column" height={rows}>
-			{tabs}
+			{header}
 			<Box height={paneHeight}>{body}</Box>
 			<KeyBar hints={hints} />
 		</Box>
@@ -255,22 +314,34 @@ export function HomeScreen({
 	const embeddedGrove = previewItem?.kind === 'grove' ? previewItem.grove : undefined;
 	if (embeddedGrove && (layout.kind === 'miller' || inGrove)) {
 		const restored = embeddedGrove.id === selectedGroveId ? groveFocus : undefined;
-		const leading = layout.kind === 'miller' ? grovesPane : null;
+		const leading = layout.kind === 'miller' && !focusedId ? grovesPane : null;
+		const herePath = focusedGrove.worktreePath;
+		const hereWorktreeName = herePath
+			? focusedEntry?.openWorktrees.find((w) => isPathInside(herePath, w.worktreePath))?.name
+			: undefined;
 		return (
 			<GrovePanes
 				key={embeddedGrove.id}
 				groveId={embeddedGrove.id}
-				focusWorktreeName={restored?.worktreeName}
+				focusWorktreeName={restored?.worktreeName ?? hereWorktreeName}
 				focusActionIndex={restored?.actionIndex}
 				active={inGrove && !menu.isOpen}
 				height={paneHeight}
 				listWidth={layout.worktrees}
-				onExit={() => focusGroves(embeddedGrove.id)}
+				onExit={focusedId ? undefined : () => focusGroves(embeddedGrove.id)}
 				onFocus={() => {
 					if (!inGrove) {
 						enterGrove(embeddedGrove.id);
 					}
 				}}
+				onShowAllGroves={
+					focusedId
+						? () => {
+								focusedGrove.leave();
+								focusGroves(focusedId);
+							}
+						: undefined
+				}
 				renderFrame={(panes, hints) =>
 					renderFrame(
 						<>

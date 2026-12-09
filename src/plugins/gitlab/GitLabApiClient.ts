@@ -63,6 +63,8 @@ interface RawGitLabMergeRequest {
 	work_in_progress?: boolean;
 	detailed_merge_status?: string;
 	created_at?: string;
+	has_conflicts?: boolean;
+	user_notes_count?: number;
 }
 
 /**
@@ -203,6 +205,8 @@ export class GitLabApiClient {
 			draft: mr.draft ?? mr.work_in_progress ?? false,
 			detailedMergeStatus: mr.detailed_merge_status,
 			createdAt: mr.created_at,
+			hasConflicts: mr.has_conflicts,
+			userNotesCount: mr.user_notes_count,
 		}));
 	}
 

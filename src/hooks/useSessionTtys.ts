@@ -2,12 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { findSessionTtys } from '../terminals/focus.js';
 import type { ClaudeAgentInfo } from '../utils/claudeAgents.js';
+import { sameStringMap } from '../utils/sameStringMap.js';
 
 const RESCAN_MS = 30000;
-
-function sameTtys(a: Map<string, string>, b: Map<string, string>): boolean {
-	return a.size === b.size && [...a].every(([id, tty]) => b.get(id) === tty);
-}
 
 export interface SessionTtys {
 	ttyOf: (sessionId: string | undefined) => string | undefined;
@@ -24,7 +21,7 @@ export function useSessionTtys(sessions: ClaudeAgentInfo[]): SessionTtys {
 		let cancelled = false;
 		void findSessionTtys(sessions).then((found) => {
 			if (!cancelled) {
-				setTtys((prev) => (sameTtys(prev, found) ? prev : found));
+				setTtys((prev) => (sameStringMap(prev, found) ? prev : found));
 			}
 		});
 		return () => {

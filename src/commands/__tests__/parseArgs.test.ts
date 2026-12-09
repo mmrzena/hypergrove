@@ -12,6 +12,29 @@ describe('parseArgs', () => {
 			expect(parseArgs(['frobnicate'])).toEqual({ cmd: 'ui' });
 		});
 
+		it('parses focus with and without a grove', () => {
+			expect(parseArgs(['focus', 'g1'])).toEqual({
+				cmd: 'ui',
+				focus: { groveId: 'g1', worktreePath: undefined },
+			});
+			expect(parseArgs(['focus'])).toEqual({
+				cmd: 'ui',
+				focus: { groveId: undefined, worktreePath: undefined },
+			});
+		});
+
+		it('parses focus --worktree before or after the grove', () => {
+			expect(parseArgs(['focus', 'g1', '--worktree', '/w'])).toEqual({
+				cmd: 'ui',
+				focus: { groveId: 'g1', worktreePath: '/w' },
+			});
+			expect(parseArgs(['focus', '--worktree', '/w', 'g1'])).toEqual({
+				cmd: 'ui',
+				focus: { groveId: 'g1', worktreePath: '/w' },
+			});
+			expect(parseArgs(['focus', 'g1', '--worktree']).cmd).toBe('error');
+		});
+
 		it('errors on a bare "workspace" or an unknown subcommand', () => {
 			expect(parseArgs(['workspace']).cmd).toBe('error');
 			expect(parseArgs(['workspace', 'other']).cmd).toBe('error');

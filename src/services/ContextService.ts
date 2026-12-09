@@ -23,6 +23,15 @@ export interface IContextService {
 	getContextFilePath(grovePath: string): string;
 }
 
+const PURPOSE_PLACEHOLDER = "[Add description of what you're working on in this grove]";
+
+/** The `## Purpose` section of a CONTEXT.md as one line; null when missing or still the placeholder. */
+export function parseGrovePurpose(markdown: string): string | null {
+	const match = /^## Purpose[ \t]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(markdown);
+	const purpose = match?.[1].replace(/\s+/g, ' ').trim();
+	return purpose && purpose !== PURPOSE_PLACEHOLDER ? purpose : null;
+}
+
 /**
  * Service for managing grove context files (CONTEXT.md)
  * Handles creation, reading, and updating of context documentation
@@ -37,7 +46,7 @@ export class ContextService implements IContextService {
 	 */
 	generateContent(data: ContextData): string {
 		const repoList = data.repositories.map((repo) => `- ${repo.name}: ${repo.path}`).join('\n');
-		const purpose = data.purpose || "[Add description of what you're working on in this grove]";
+		const purpose = data.purpose || PURPOSE_PLACEHOLDER;
 		const notes = data.notes || '[Add any additional notes or context here]';
 
 		return `# ${data.name}

@@ -2,7 +2,7 @@ import { Volume } from 'memfs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockFs } from '../../__tests__/helpers.js';
-import { ContextService } from '../ContextService.js';
+import { ContextService, parseGrovePurpose } from '../ContextService.js';
 import type { ContextData } from '../types.js';
 
 // Mock filesystem
@@ -175,6 +175,28 @@ describe('ContextService', () => {
 
 			expect(contextPath).toContain(tempDir);
 			expect(contextPath).toMatch(/CONTEXT\.md$/);
+		});
+	});
+
+	describe('parseGrovePurpose', () => {
+		it('returns the purpose section as one line', () => {
+			const markdown = '# G\n\n## Purpose\n\nFix the scanner\nserial number.\n\n## Notes\n\nx\n';
+			expect(parseGrovePurpose(markdown)).toBe('Fix the scanner serial number.');
+		});
+
+		it('reads a purpose that is the last section', () => {
+			expect(parseGrovePurpose('# G\n\n## Purpose\n\nLast one\n')).toBe('Last one');
+		});
+
+		it('ignores the placeholder and a missing section', () => {
+			const service = new ContextService();
+			const generated = service.generateContent({
+				name: 'G',
+				createdAt: '2026-01-01',
+				repositories: [],
+			} as ContextData);
+			expect(parseGrovePurpose(generated)).toBeNull();
+			expect(parseGrovePurpose('# G\n\n## Notes\n\nx\n')).toBeNull();
 		});
 	});
 });

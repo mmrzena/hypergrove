@@ -7,11 +7,13 @@ import { useService } from '../di/index.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { GitServiceToken, GroveServiceToken, GrovesServiceToken } from '../services/tokens.js';
 import type { BranchUpstreamStatus } from '../services/types.js';
+import { isOwnHerdrSpace } from '../terminals/herdrSpace.js';
 
 interface MergedWorktreeCheck {
 	name: string;
 	repositoryName: string;
 	worktreePath: string;
+	herdrWorkspaceId?: string;
 	hasUncommittedChanges: boolean;
 	hasUnpushedCommits: boolean;
 	upstreamStatus: BranchUpstreamStatus;
@@ -83,6 +85,7 @@ export function CloseMergedWorktreesScreen({ groveId }: CloseMergedWorktreesScre
 							name: worktree.name,
 							repositoryName: worktree.repositoryName,
 							worktreePath: worktree.worktreePath,
+							herdrWorkspaceId: worktree.herdrWorkspaceId,
 							...toWorktreeCheckInput(status),
 						};
 					})
@@ -118,7 +121,12 @@ export function CloseMergedWorktreesScreen({ groveId }: CloseMergedWorktreesScre
 		const errors: string[] = [];
 		let closed = 0;
 
-		for (const check of checks) {
+		// The worktree whose Herdr space Grove runs in goes last: closing it ends Grove shortly after.
+		const ordered = [...checks].sort(
+			(a, b) =>
+				Number(isOwnHerdrSpace(a.herdrWorkspaceId)) - Number(isOwnHerdrSpace(b.herdrWorkspaceId))
+		);
+		for (const check of ordered) {
 			try {
 				const result = await groveService.closeWorktree(groveId, check.worktreePath);
 				if (result.success) {

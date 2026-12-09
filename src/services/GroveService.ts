@@ -12,6 +12,7 @@ import type {
 	Worktree,
 	WorktreeReference,
 } from '../storage/types.js';
+import { closeHerdrSpaces, findOwnedWorktreeSpaces } from '../terminals/herdrSpace.js';
 import { deleteDirectory, stageDeletion } from '../utils/backgroundDelete.js';
 import {
 	generateGroveIdentifier,
@@ -83,6 +84,7 @@ export interface IGroveService {
 		sessionId: string | undefined,
 		sessionName?: string
 	): GroveMetadata;
+	setWorktreeHerdrSpace(groveId: string, worktreePath: string, workspaceId: string): GroveMetadata;
 	/**
 	 * Read the init-actions execution log for a worktree.
 	 * @returns The full log file contents
@@ -558,6 +560,12 @@ export class GroveService implements IGroveService {
 		});
 	}
 
+	setWorktreeHerdrSpace(groveId: string, worktreePath: string, workspaceId: string): GroveMetadata {
+		return this.updateWorktree(groveId, worktreePath, (worktree) => {
+			worktree.herdrWorkspaceId = workspaceId;
+		});
+	}
+
 	/**
 	 * Read the init-actions execution log for a worktree. The log lives in the grove
 	 * directory (next to CONTEXT.md) under the file name recorded on the worktree's
@@ -607,17 +615,14 @@ export class GroveService implements IGroveService {
 
 		const metadata = this.grovesService.readGroveMetadata(groveRef.path);
 		const errors: string[] = [];
+		const openWorktrees = (metadata?.worktrees ?? []).filter((w) => !w.closed);
+		const herdrSpaces = findOwnedWorktreeSpaces(openWorktrees);
 
 		// Moving the grove folder first also moves the worktrees inside it, so their
 		// teardown below only unregisters them from git (see teardownWorktree).
 		const stagedGrove = stageDeletion(groveRef.path);
 
-		for (const worktree of metadata?.worktrees ?? []) {
-			// Skip worktrees that have already been closed - their working
-			// tree no longer exists on disk, so git would error out.
-			if (worktree.closed) {
-				continue;
-			}
+		for (const worktree of openWorktrees) {
 			errors.push(...(await this.worktreeSetupService.teardownWorktree(worktree)));
 		}
 
@@ -632,6 +637,8 @@ export class GroveService implements IGroveService {
 				return { success: false, errors };
 			}
 		}
+
+		closeHerdrSpaces(herdrSpaces);
 
 		if (errors.length > 0) {
 			return {
@@ -668,6 +675,7 @@ export class GroveService implements IGroveService {
 			return { success: false, errors: [], message: 'Worktree is already closed' };
 		}
 
+		const herdrSpaces = findOwnedWorktreeSpaces([worktree]);
 		const errors = await this.worktreeSetupService.teardownWorktree(worktree);
 
 		// Mark worktree as closed in metadata (keep the entry)
@@ -685,6 +693,8 @@ export class GroveService implements IGroveService {
 				errors.push(`Failed to delete worktree folder: ${errorMsg}`);
 			}
 		}
+
+		closeHerdrSpaces(herdrSpaces);
 
 		if (errors.length > 0) {
 			return {

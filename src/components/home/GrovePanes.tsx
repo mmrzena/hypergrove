@@ -9,8 +9,13 @@ import {
 	agentSessionOpenLabel,
 	useAgentSessionLauncher,
 } from '../../hooks/useAgentSessionLauncher.js';
+import { useBranchDetails } from '../../hooks/useBranchDetails.js';
 import { useMergeRequestStatus } from '../../hooks/useMergeRequestStatus.js';
+import { useSessionTitles } from '../../hooks/useSessionTitles.js';
+import { useWorktreeSpaces } from '../../hooks/useWorktreeSpaces.js';
+import { useFocusedGrove } from '../../navigation/FocusedGroveContext.js';
 import { useNavigation } from '../../navigation/useNavigation.js';
+import { countChangedFiles } from '../../services/GitService.js';
 import {
 	getIDEDisplayName,
 	openIDEInPath,
@@ -29,14 +34,21 @@ import {
 	SessionLauncherServiceToken,
 	SettingsServiceToken,
 } from '../../services/tokens.js';
-import type { FileChangeStats, WorktreeStatus } from '../../services/types.js';
+import type {
+	BranchDetails,
+	ChangedFile,
+	FileChangeStats,
+	WorktreeStatus,
+} from '../../services/types.js';
 import type { IGroveConfigService } from '../../storage/GroveConfigService.js';
 import type { Settings, Worktree, WorktreeReference } from '../../storage/types.js';
+import { isInsideHerdr, isOwnHerdrSpace, openWorktreeSpace } from '../../terminals/herdrSpace.js';
 import {
 	type ClaudeAgentInfo,
 	agentsForWorktree,
 	shortSessionId,
 } from '../../utils/claudeAgents.js';
+import { groveFocusCommand } from '../../utils/groveFocusCommand.js';
 import { parseAsanaTaskUrl } from '../../utils/index.js';
 import { openUrl } from '../../utils/links.js';
 import { formatWorktreeRepo } from '../../utils/worktreeLabel.js';
@@ -44,7 +56,7 @@ import { AgentSessionRow, DominantStatusCell } from '../AgentSessionIndicator.js
 import { useAgentSessions } from '../AgentSessionsContext.js';
 import { AsanaReferenceCell } from '../AsanaReferenceCell.js';
 import TextInput from '../GroveTextInput.js';
-import { MergeRequestCell } from '../MergeRequestCell.js';
+import { MergeRequestCell, MergeabilityCell } from '../MergeRequestCell.js';
 import type { KeyHintItem } from '../ui/KeyBar.js';
 import { PANE_BORDER_ROWS, Pane, PaneSection } from '../ui/Pane.js';
 import {
@@ -150,16 +162,80 @@ function InfoRow({ label, children }: { label: string; children: React.ReactNode
 	);
 }
 
+const MAX_CHANGED_FILES = 5;
+
+const CHANGE_COLORS: Record<string, string> = { M: 'yellow', A: 'green', D: 'red', R: 'cyan' };
+
+function ChangedFiles({ files }: { files: ChangedFile[] }) {
+	if (files.length === 0) {
+		return null;
+	}
+	const hidden = files.length - MAX_CHANGED_FILES;
+	return (
+		<Box flexDirection="column" flexShrink={0} marginLeft={8}>
+			{files.slice(0, MAX_CHANGED_FILES).map((file) => (
+				<Box key={file.path} height={1}>
+					<Box width={3} flexShrink={0}>
+						<Text color={CHANGE_COLORS[file.status[0]]} dimColor={file.status === '??'}>
+							{file.status}
+						</Text>
+					</Box>
+					<Text dimColor wrap="truncate-start">
+						{file.path}
+					</Text>
+				</Box>
+			))}
+			{hidden > 0 && <Text dimColor>+{hidden} more</Text>}
+		</Box>
+	);
+}
+
+function SyncRow({ details }: { details: BranchDetails }) {
+	const { baseRef, aheadOfBase, behindBase, unpushed } = details;
+	if (!baseRef && unpushed === null) {
+		return null;
+	}
+	return (
+		<InfoRow label="Sync">
+			<Text wrap="truncate-end">
+				{baseRef && (
+					<>
+						<Text color={aheadOfBase > 0 ? 'cyan' : undefined} dimColor={aheadOfBase === 0}>
+							↑{aheadOfBase}
+						</Text>{' '}
+						<Text color={behindBase > 0 ? 'yellow' : undefined} dimColor={behindBase === 0}>
+							↓{behindBase}
+						</Text>
+						<Text dimColor> vs {baseRef}</Text>
+					</>
+				)}
+				{baseRef && unpushed !== null && <Text dimColor> · </Text>}
+				{unpushed !== null &&
+					(unpushed > 0 ? (
+						<Text color="yellow">{unpushed} unpushed</Text>
+					) : (
+						<Text dimColor>pushed</Text>
+					))}
+			</Text>
+		</InfoRow>
+	);
+}
+
+type SpaceState = 'here' | 'open';
+
 function WorktreeInfo({
 	detail,
+	space,
 	asanaEnabled = false,
 	onAttachAsana,
 }: {
 	detail: WorktreeDetails;
+	space?: SpaceState;
 	asanaEnabled?: boolean;
 	onAttachAsana?: () => void;
 }) {
 	const isClosed = detail.worktree.closed === true;
+	const branchDetails = useBranchDetails(isClosed ? undefined : detail.worktree.worktreePath);
 	const mr = useMergeRequestStatus(
 		isClosed ? undefined : detail.worktree.repositoryPath,
 		detail.branch,
@@ -179,7 +255,9 @@ function WorktreeInfo({
 	}
 
 	const { stats } = detail;
-	const hasChanges = (stats?.fileStats.total ?? 0) > 0;
+	// Branch details refresh while shown; the list's stats load once.
+	const fileStats = branchDetails ? countChangedFiles(branchDetails.changedFiles) : stats?.fileStats;
+	const hasChanges = (fileStats?.total ?? 0) > 0;
 
 	return (
 		<Box flexDirection="column" flexShrink={0}>
@@ -193,26 +271,52 @@ function WorktreeInfo({
 				</Text>
 			</InfoRow>
 			<InfoRow label="Files">
-				{stats ? (
+				{fileStats ? (
 					<>
 						<Text color={hasChanges ? 'yellow' : 'green'}>
-							{hasChanges ? `${stats.fileStats.total} changed` : 'clean'}
+							{hasChanges ? `${fileStats.total} changed` : 'clean'}
 						</Text>
 						{hasChanges && (
 							<Text dimColor wrap="truncate-end">
 								{' '}
-								({formatFileStats(stats.fileStats)})
+								({formatFileStats(fileStats)})
 							</Text>
 						)}
-						{stats.hasUnpushedCommits && <Text color="yellow"> · unpushed commits</Text>}
+						{!branchDetails && stats?.hasUnpushedCommits && (
+							<Text color="yellow"> · unpushed commits</Text>
+						)}
 					</>
 				) : (
 					<Text dimColor>checking…</Text>
 				)}
 			</InfoRow>
+			{branchDetails && <ChangedFiles files={branchDetails.changedFiles} />}
+			{branchDetails && <SyncRow details={branchDetails} />}
+			{branchDetails?.lastCommit && (
+				<InfoRow label="Commit">
+					<Text wrap="truncate-end">
+						{branchDetails.lastCommit.subject}
+						<Text dimColor> · {branchDetails.lastCommit.relativeDate}</Text>
+					</Text>
+				</InfoRow>
+			)}
 			{mr && (
 				<InfoRow label="MR">
 					<MergeRequestCell mr={mr} />
+				</InfoRow>
+			)}
+			{mr && (
+				<Box marginLeft={8} flexShrink={0}>
+					<MergeabilityCell mr={mr} />
+				</Box>
+			)}
+			{space && (
+				<InfoRow label="Space">
+					{space === 'here' ? (
+						<Text color="cyan">this Herdr space</Text>
+					) : (
+						<Text dimColor>open in Herdr</Text>
+					)}
 				</InfoRow>
 			)}
 			{detail.worktree.reference?.type === 'asana' ? (
@@ -238,11 +342,13 @@ function WorktreeListRow({
 	selected,
 	focused,
 	sessions,
+	space,
 }: {
 	detail: WorktreeDetails;
 	selected: boolean;
 	focused: boolean;
 	sessions: ClaudeAgentInfo[];
+	space?: SpaceState;
 }) {
 	const isClosed = detail.worktree.closed === true;
 	const prefix = treePrefix(detail);
@@ -265,6 +371,11 @@ function WorktreeListRow({
 					{detail.worktree.name}
 				</Text>
 			</Box>
+			{space && (
+				<Box flexShrink={0} marginLeft={1}>
+					<Text color={space === 'here' ? 'cyan' : 'gray'}>{space === 'here' ? '◆' : '◇'}</Text>
+				</Box>
+			)}
 			<Box flexShrink={0} marginLeft={1}>
 				<WorktreeRowStatus detail={detail} />
 			</Box>
@@ -306,12 +417,15 @@ interface GrovePanesProps {
 	active: boolean;
 	height: number;
 	listWidth: number;
-	onExit: () => void;
-	onFocus: () => void;
+	onExit?: () => void;
+	onFocus?: () => void;
+	/** Focus mode: leave it for the full grove list (esc then no longer leaves the grove). */
+	onShowAllGroves?: () => void;
 	renderFrame: (panes: React.ReactNode, hints: KeyHintItem[]) => React.ReactNode;
 }
 
 const STATS_TTL_MS = 10000;
+const RESULT_MESSAGE_MS = 2000;
 const statsCache = new Map<string, { status: WorktreeStatus; fetchedAt: number }>();
 
 function cachedStats(worktree: Worktree): Pick<WorktreeDetails, 'branch' | 'stats'> {
@@ -403,9 +517,11 @@ export function GrovePanes({
 	listWidth,
 	onExit,
 	onFocus,
+	onShowAllGroves,
 	renderFrame,
 }: GrovePanesProps) {
 	const { goHome, navigate, replace } = useNavigation();
+	const focusedGroveId = useFocusedGrove().groveId;
 	const gitService = useService(GitServiceToken);
 	const claudeSessionService = useService(ClaudeSessionServiceToken);
 	const sessionLauncherService = useService(SessionLauncherServiceToken);
@@ -447,6 +563,17 @@ export function GrovePanes({
 	// Single-worktree groves keep focus on the detail pane. Computed early because the mode
 	// helpers below depend on it.
 	const isSingleWorktreeMode = worktreeDetails.length === 1;
+	const sessionTitles = useSessionTitles(agentSessions);
+	const worktreeSpaces = useWorktreeSpaces(
+		worktreeDetails.filter((d) => !d.worktree.closed).map((d) => d.worktree.worktreePath)
+	);
+	const spaceOf = (worktree: Worktree): SpaceState | undefined => {
+		const id = worktreeSpaces.get(worktree.worktreePath);
+		if (!id) {
+			return undefined;
+		}
+		return isOwnHerdrSpace(id) ? 'here' : 'open';
+	};
 
 	// Return focus to the selected worktree's detail pane after closing the Claude submenu,
 	// init-log viewer or Asana attach prompt. Cursor state is intentionally preserved.
@@ -594,6 +721,11 @@ export function GrovePanes({
 		return () => clearTimeout(timer);
 	}, [launchingMessage]);
 
+	const flashResult = (message: string) => {
+		setResultMessage(message);
+		setTimeout(() => setResultMessage(null), RESULT_MESSAGE_MS);
+	};
+
 	// Show a loading screen, then run the launch work on the next tick. The launch
 	// itself is async; any still-blocking step (e.g. the $EDITOR prompt) runs after
 	// the loading message has painted.
@@ -630,8 +762,7 @@ export function GrovePanes({
 	const finishLaunch = (success: boolean, message: string) => {
 		setLaunchingMessage(null);
 		if (success) {
-			setResultMessage(message);
-			setTimeout(() => setResultMessage(null), 2000);
+			flashResult(message);
 			// A freshly launched session takes a moment to register in
 			// `claude agents --json`. Refresh now and again shortly after so it shows
 			// up without waiting for the next scheduled poll.
@@ -794,8 +925,7 @@ export function GrovePanes({
 		// waiting for the removal or the next poll.
 		void claudeSessionService.archiveSession(sessionId);
 		removeAgentSession(sessionId);
-		setResultMessage('Terminated Claude session');
-		setTimeout(() => setResultMessage(null), 2000);
+		flashResult('Terminated Claude session');
 	};
 
 	// List the archived/terminated Claude sessions for the selected worktree and
@@ -823,11 +953,32 @@ export function GrovePanes({
 		const result = openTerminalInPath(targetPath, terminalId, settings.terminalConfigs?.[terminalId]);
 		returnToDetail();
 		if (result.success) {
-			setResultMessage(`Opened terminal in ${selectedWorktree.repositoryName}`);
-			setTimeout(() => setResultMessage(null), 2000);
+			flashResult(`Opened terminal in ${selectedWorktree.repositoryName}`);
 		} else {
 			setError(result.message);
 		}
+	};
+
+	const handleOpenHerdrSpace = () => {
+		const worktree = worktreeDetails[selectedIndex].worktree;
+		const result = openWorktreeSpace(
+			worktree.worktreePath,
+			getWorktreePath(worktree),
+			groveFocusCommand(groveId, worktree.worktreePath)
+		);
+		returnToDetail();
+		if (!result.success) {
+			setError(result.message);
+			return;
+		}
+		if (result.created) {
+			try {
+				groveService.setWorktreeHerdrSpace(groveId, worktree.worktreePath, result.workspaceId);
+			} catch {
+				// Without the saved id the space just isn't closed with the worktree.
+			}
+		}
+		flashResult(result.created ? 'Opened Herdr space' : 'Switched to Herdr space');
 	};
 
 	const handleOpenInIDE = async () => {
@@ -853,8 +1004,7 @@ export function GrovePanes({
 		returnToDetail();
 		if (result.success) {
 			const ideName = resolvedType ? getIDEDisplayName(resolvedType) : 'IDE';
-			setResultMessage(`Opened ${ideName} in ${selectedWorktree.repositoryName}`);
-			setTimeout(() => setResultMessage(null), 2000);
+			flashResult(`Opened ${ideName} in ${selectedWorktree.repositoryName}`);
 		} else {
 			setError(result.message);
 		}
@@ -925,8 +1075,7 @@ export function GrovePanes({
 					)
 				);
 				cancelAttachAsana();
-				setResultMessage(`Linked Asana task: ${task.name}`);
-				setTimeout(() => setResultMessage(null), 2000);
+				flashResult(`Linked Asana task: ${task.name}`);
 			})
 			.catch((err: unknown) => {
 				const message = err instanceof Error ? err.message : 'Failed to fetch Asana task';
@@ -960,6 +1109,14 @@ export function GrovePanes({
 	const worktreeActions = isSelectedWorktreeClosed
 		? []
 		: [
+				...(isInsideHerdr()
+					? [
+							{
+								label: 'Open in Herdr Space',
+								action: handleOpenHerdrSpace,
+							},
+						]
+					: []),
 				{
 					label: 'Open in Terminal',
 					action: handleOpenInTerminal,
@@ -1140,8 +1297,10 @@ export function GrovePanes({
 			setShowClosed((prev) => !prev);
 		} else if (input === 'r' && asanaEnabled) {
 			handleReferenceShortcut();
-		} else if (input === 's') {
+		} else if (input === 's' && !focusedGroveId) {
 			goHome({ view: 'sessions' });
+		} else if (input === 'G' && onShowAllGroves) {
+			onShowAllGroves();
 		}
 	};
 
@@ -1149,7 +1308,7 @@ export function GrovePanes({
 		if (worktreeDetails[index]?.worktree.closed) {
 			return;
 		}
-		onFocus();
+		onFocus?.();
 		setSelectedIndex(index);
 	};
 
@@ -1186,7 +1345,7 @@ export function GrovePanes({
 					if (worktreeDetails.length > 0) {
 						returnToDetail();
 					} else {
-						onExit();
+						onExit?.();
 					}
 				}
 				return;
@@ -1231,13 +1390,15 @@ export function GrovePanes({
 						setUIMode({ type: 'list' });
 						setSelectedActionIndex(0);
 					} else if (key.escape || key.leftArrow || input === 'h') {
-						onExit();
+						onExit?.();
 					} else if ((key.upArrow || input === 'k') && totalActionItems > 0) {
 						setSelectedActionIndex((prev) => cycleIndex(prev, -1, totalActionItems));
 					} else if ((key.downArrow || input === 'j') && totalActionItems > 0) {
 						setSelectedActionIndex((prev) => cycleIndex(prev, 1, totalActionItems));
 					} else if (key.return && totalActionItems > 0) {
 						activateActionItem(Math.min(selectedActionIndex, totalActionItems - 1));
+					} else if (input === 'G' && onShowAllGroves) {
+						onShowAllGroves();
 					} else if (groveKeysActive) {
 						handleGroveKey(input);
 					}
@@ -1245,7 +1406,7 @@ export function GrovePanes({
 				}
 				case 'list': {
 					if (key.escape || key.leftArrow || input === 'h') {
-						onExit();
+						onExit?.();
 					} else if ((key.upArrow || input === 'k') && worktreeDetails.length > 0) {
 						setSelectedIndex((prev) => findNextOpenIndex(prev, -1));
 					} else if ((key.downArrow || input === 'j') && worktreeDetails.length > 0) {
@@ -1269,7 +1430,7 @@ export function GrovePanes({
 
 	const detailFocused = active && (uiMode.type === 'actions' || uiMode.type === 'claudeSubmenu');
 	const focusDetail = () => {
-		onFocus();
+		onFocus?.();
 		if (uiMode.type === 'list' && !isSelectedWorktreeClosed) {
 			setUIMode({ type: 'actions' });
 		}
@@ -1331,6 +1492,7 @@ export function GrovePanes({
 								selected={isSel}
 								cursor={<RowCursor selected={isSel} />}
 								suffix={shortSessionId(session.sessionId ?? '')}
+								title={session.sessionId ? sessionTitles.get(session.sessionId) : undefined}
 							/>
 						);
 					})}
@@ -1506,7 +1668,7 @@ export function GrovePanes({
 			groveKeysActive && hasMerged && { keys: 'C', label: 'close merged' },
 			groveKeysActive && hasClosed && { keys: 'd', label: showClosed ? 'hide closed' : 'show closed' },
 			groveKeysActive && asanaEnabled && { keys: 'r', label: 'task' },
-			{ keys: 'esc', label: 'groves' },
+			onShowAllGroves ? { keys: 'G', label: 'all groves' } : { keys: 'esc', label: 'groves' },
 		];
 	};
 
@@ -1541,6 +1703,7 @@ export function GrovePanes({
 									selected={index === selectedIndex}
 									focused={listFocused}
 									sessions={agentsForWorktree(agentSessions, detail.worktree)}
+									space={spaceOf(detail.worktree)}
 								/>
 							);
 						})}
@@ -1551,6 +1714,7 @@ export function GrovePanes({
 				{selectedDetail && (
 					<WorktreeInfo
 						detail={selectedDetail}
+						space={spaceOf(selectedDetail.worktree)}
 						asanaEnabled={asanaEnabled}
 						onAttachAsana={() => startAttachAsana(selectedDetail.worktree.worktreePath)}
 					/>

@@ -5,6 +5,7 @@ import { Box, type DOMElement, Text } from 'ink';
 import { useOnRelease } from '@ink-tools/ink-mouse';
 
 import { useTasks } from '../hooks/useTasks.js';
+import { useFocusedGrove } from '../navigation/FocusedGroveContext.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { UNKNOWN_VERSION } from '../utils/version.js';
 import { AgentSummary } from './AgentSessionIndicator.js';
@@ -21,6 +22,8 @@ export function StatusBar({ workspaceName }: StatusBarProps) {
 	const { current, latest, updateAvailable } = useUpdateStatus();
 	const { sessions } = useAgentSessions();
 	const { goHome, replace, current: navState } = useNavigation();
+	// Focus mode runs in a Herdr space, whose sidebar already lists the agents.
+	const focusedGroveId = useFocusedGrove().groveId;
 	const summaryRef = useRef<DOMElement>(null);
 	useOnRelease(summaryRef, (event) => {
 		if (event.button !== 'left') {
@@ -49,9 +52,11 @@ export function StatusBar({ workspaceName }: StatusBarProps) {
 						</>
 					)}
 				</Text>
-				<Box ref={summaryRef}>
-					<AgentSummary sessions={sessions} />
-				</Box>
+				{!focusedGroveId && (
+					<Box ref={summaryRef}>
+						<AgentSummary sessions={sessions} />
+					</Box>
+				)}
 				{runningCount > 0 && (
 					<Text color="yellow">
 						● {runningCount} task{runningCount === 1 ? '' : 's'}

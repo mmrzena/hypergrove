@@ -6,6 +6,7 @@ import { useOnRelease } from '@ink-tools/ink-mouse';
 
 import type { MergeRequestStatus, MergeRequestStatusKind } from '../plugins/gitlab/index.js';
 import { openUrl } from '../utils/links.js';
+import { pluralize } from '../utils/plural.js';
 import { Hyperlink } from './ui/Hyperlink.js';
 
 /**
@@ -120,5 +121,68 @@ export function MergeRequestCell({
 				<Text color="green"> {info.approvalsGiven}✓</Text>
 			)}
 		</Box>
+	);
+}
+
+type KnownMergeStatus =
+	| 'mergeable'
+	| 'ci_must_pass'
+	| 'ci_still_running'
+	| 'discussions_not_resolved'
+	| 'not_approved'
+	| 'need_rebase'
+	| 'conflict'
+	| 'blocked_status'
+	| 'checking'
+	| 'unchecked';
+
+const MERGE_STATUS_TEXT: Record<KnownMergeStatus, { label: string; color: string }> = {
+	mergeable: { label: 'ready to merge', color: 'green' },
+	ci_must_pass: { label: 'pipeline must pass', color: 'yellow' },
+	ci_still_running: { label: 'pipeline running', color: 'yellow' },
+	discussions_not_resolved: { label: 'unresolved threads', color: 'yellow' },
+	not_approved: { label: 'needs approval', color: 'gray' },
+	need_rebase: { label: 'needs rebase', color: 'yellow' },
+	conflict: { label: 'conflicts', color: 'red' },
+	blocked_status: { label: 'blocked', color: 'red' },
+	checking: { label: 'checking', color: 'gray' },
+	unchecked: { label: 'checking', color: 'gray' },
+};
+
+function mergeStatusText(
+	mergeStatus: string | undefined,
+	hasConflicts: boolean | undefined
+): { label: string; color: string } | null {
+	if (hasConflicts) {
+		return MERGE_STATUS_TEXT.conflict;
+	}
+	if (!mergeStatus || mergeStatus === 'draft_status') {
+		return null;
+	}
+	if (Object.hasOwn(MERGE_STATUS_TEXT, mergeStatus)) {
+		return MERGE_STATUS_TEXT[mergeStatus as KnownMergeStatus];
+	}
+	return { label: mergeStatus.replace(/_/g, ' '), color: 'gray' };
+}
+
+/**
+ * Renders why an open merge request can or can't merge (e.g. `pipeline running · 4 comments`).
+ * Renders nothing for closed/merged MRs or when GitLab reports nothing useful.
+ */
+export function MergeabilityCell({ mr }: { mr?: MrCellState }) {
+	if (mr?.state !== 'loaded' || !MR_OPEN_STATUSES.has(mr.info.status)) {
+		return null;
+	}
+	const { mergeStatus, hasConflicts, notesCount } = mr.info;
+	const status = mergeStatusText(mergeStatus, hasConflicts);
+	if (!status && !notesCount) {
+		return null;
+	}
+	return (
+		<Text wrap="truncate-end">
+			{status && <Text color={status.color}>{status.label}</Text>}
+			{status && notesCount ? <Text dimColor> · </Text> : null}
+			{notesCount ? <Text dimColor>{pluralize(notesCount, 'comment')}</Text> : null}
+		</Text>
 	);
 }

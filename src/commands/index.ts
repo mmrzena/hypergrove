@@ -34,3 +34,4 @@ export type { ClaudeResult } from './claude.js';
 export type { ClaudeAsanaResult } from './claudeAsana.js';
 export type { SessionCommandResult } from './sessions.js';
 export type { SetupHooksResult } from './setupHooks.js';
+export { resolveFocusGrove } from './focus.js';

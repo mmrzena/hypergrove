@@ -1,4 +1,4 @@
-import { AgentSession, SessionStatus, AgentType } from '../storage/types.js';
+import { AgentSession, AgentType, SessionStatus } from '../storage/types.js';
 
 /**
  * Generic agent adapter interface
