@@ -5,6 +5,8 @@ import { useService } from '../di/index.js';
 import { MR_CACHE_TTL_MS } from '../plugins/gitlab/index.js';
 import { GitLabPluginToken, GitServiceToken } from '../services/tokens.js';
 
+const remoteUrlCache = new Map<string, Promise<string | null>>();
+
 /**
  * Resolve (and keep fresh) the GitLab merge request status for a worktree branch.
  *
@@ -43,7 +45,13 @@ export function useMergeRequestStatus(
 				setState((prev) => prev ?? { state: 'loading' });
 			}
 			try {
-				const remoteUrl = await gitService.getRemoteUrl(repositoryPath);
+				let remoteUrlPromise = remoteUrlCache.get(repositoryPath);
+				if (!remoteUrlPromise) {
+					remoteUrlPromise = gitService.getRemoteUrl(repositoryPath);
+					remoteUrlCache.set(repositoryPath, remoteUrlPromise);
+					remoteUrlPromise.catch(() => remoteUrlCache.delete(repositoryPath));
+				}
+				const remoteUrl = await remoteUrlPromise;
 				if (cancelled) {
 					return;
 				}

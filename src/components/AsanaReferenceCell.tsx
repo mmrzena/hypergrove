@@ -4,7 +4,8 @@ import { Box, type DOMElement, Text } from 'ink';
 
 import { useOnRelease } from '@ink-tools/ink-mouse';
 
-import { hyperlink, markLinkOpened, openUrl } from '../utils/links.js';
+import { openUrl } from '../utils/links.js';
+import { Hyperlink } from './ui/Hyperlink.js';
 
 /**
  * Renders a worktree's external reference line:
@@ -12,9 +13,7 @@ import { hyperlink, markLinkOpened, openUrl } from '../utils/links.js';
  *   - Unlinked: `Reference: Attach Asana` — starts the attach flow on click.
  *
  * Mirrors {@link MergeRequestCell}: the label is clickable via the mouse layer (and,
- * when linked, an OSC 8 hyperlink for Cmd/Ctrl-click). The containing tile's release
- * handler fires for the same click, so the cell marks it via {@link markLinkOpened}
- * so the tile can skip its own activation (opening the actions menu).
+ * when linked, an OSC 8 hyperlink for Cmd/Ctrl-click).
  */
 export function AsanaReferenceCell({
 	url,
@@ -33,8 +32,6 @@ export function AsanaReferenceCell({
 		if (event.button !== 'left') {
 			return;
 		}
-		// Mark the click so the surrounding tile skips its own activation.
-		markLinkOpened();
 		if (url) {
 			openUrl(url);
 		} else {
@@ -46,9 +43,11 @@ export function AsanaReferenceCell({
 		<Box ref={ref} marginLeft={marginLeft}>
 			<Text dimColor>Reference: </Text>
 			{url ? (
-				<Text color="cyan" underline>
-					{hyperlink('Asana task', url)}
-				</Text>
+				<Hyperlink url={url}>
+					<Text color="cyan" underline>
+						Asana task
+					</Text>
+				</Hyperlink>
 			) : (
 				<Text color="cyan" underline>
 					Attach Asana

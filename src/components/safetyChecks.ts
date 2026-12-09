@@ -1,10 +1,18 @@
-import type { BranchUpstreamStatus } from '../services/types.js';
+import type { BranchUpstreamStatus, WorktreeStatus } from '../services/types.js';
 import type { SafetyCheck } from './SafetyConfirmation.js';
 
 export interface WorktreeCheckInput {
 	hasUncommittedChanges: boolean;
 	hasUnpushedCommits: boolean;
 	upstreamStatus: BranchUpstreamStatus;
+}
+
+export function toWorktreeCheckInput(status: WorktreeStatus): WorktreeCheckInput {
+	return {
+		hasUncommittedChanges: status.fileStats.total > 0,
+		hasUnpushedCommits: status.hasUnpushedCommits,
+		upstreamStatus: status.upstreamStatus,
+	};
 }
 
 /**

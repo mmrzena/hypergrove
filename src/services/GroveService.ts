@@ -12,6 +12,7 @@ import type {
 	Worktree,
 	WorktreeReference,
 } from '../storage/types.js';
+import { deleteDirectory, stageDeletion } from '../utils/backgroundDelete.js';
 import {
 	generateGroveIdentifier,
 	generateWorktreeId,
@@ -607,20 +608,24 @@ export class GroveService implements IGroveService {
 		const metadata = this.grovesService.readGroveMetadata(groveRef.path);
 		const errors: string[] = [];
 
-		if (metadata && metadata.worktrees.length > 0) {
-			for (const worktree of metadata.worktrees) {
-				// Skip worktrees that have already been closed - their working
-				// tree no longer exists on disk, so git would error out.
-				if (worktree.closed) {
-					continue;
-				}
-				errors.push(...(await this.worktreeSetupService.teardownWorktree(worktree)));
+		// Moving the grove folder first also moves the worktrees inside it, so their
+		// teardown below only unregisters them from git (see teardownWorktree).
+		const stagedGrove = stageDeletion(groveRef.path);
+
+		for (const worktree of metadata?.worktrees ?? []) {
+			// Skip worktrees that have already been closed - their working
+			// tree no longer exists on disk, so git would error out.
+			if (worktree.closed) {
+				continue;
 			}
+			errors.push(...(await this.worktreeSetupService.teardownWorktree(worktree)));
 		}
 
-		if (fs.existsSync(groveRef.path)) {
+		if (stagedGrove) {
+			stagedGrove.commit();
+		} else if (fs.existsSync(groveRef.path)) {
 			try {
-				fs.rmSync(groveRef.path, { recursive: true, force: true });
+				deleteDirectory(groveRef.path);
 			} catch (error) {
 				const errorMsg = error instanceof Error ? error.message : 'Unknown error';
 				errors.push(`Failed to delete grove folder: ${errorMsg}`);
@@ -674,7 +679,7 @@ export class GroveService implements IGroveService {
 
 		if (fs.existsSync(worktree.worktreePath)) {
 			try {
-				fs.rmSync(worktree.worktreePath, { recursive: true, force: true });
+				deleteDirectory(worktree.worktreePath);
 			} catch (error) {
 				const errorMsg = error instanceof Error ? error.message : 'Unknown error';
 				errors.push(`Failed to delete worktree folder: ${errorMsg}`);

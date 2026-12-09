@@ -65,6 +65,17 @@ const PROJECT_MARKER_FILES = new Set([
 	'gemfile',
 	'pubspec.yaml',
 	'requirements.txt',
+	'package-lock.json',
+	'yarn.lock',
+	'pnpm-lock.yaml',
+	'bun.lockb',
+	'composer.lock',
+	'poetry.lock',
+	'cargo.lock',
+	'docker-compose.yml',
+	'docker-compose.yaml',
+	'compose.yml',
+	'compose.yaml',
 ]);
 
 /** File extensions that, on their own, indicate a project folder. */

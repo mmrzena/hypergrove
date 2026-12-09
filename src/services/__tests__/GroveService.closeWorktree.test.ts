@@ -1,3 +1,4 @@
+import { spawn } from 'child_process';
 import { Volume } from 'memfs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,6 +32,19 @@ vi.mock('fs', () => {
 		),
 	};
 });
+
+// Background deletion spawns a detached node process; capture it instead of running it.
+vi.mock('child_process', async (importOriginal) => ({
+	...(await importOriginal<typeof import('child_process')>()),
+	spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
+}));
+
+function backgroundDeletedPaths(): string[] {
+	return vi
+		.mocked(spawn)
+		.mock.calls.filter(([command]) => command === process.execPath)
+		.map(([, args]) => (args as string[])[2]);
+}
 
 function createMockWorktree(overrides: Partial<Worktree> = {}): Worktree {
 	return {
@@ -173,6 +187,7 @@ describe('GroveService.closeWorktree', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.clearAllMocks();
 	});
 
 	it('should return error when grove not found', async () => {
@@ -336,6 +351,32 @@ describe('GroveService.closeWorktree', () => {
 
 		expect(result.success).toBe(true);
 		expect(vol.existsSync(worktreePath)).toBe(false);
+		expect(backgroundDeletedPaths()).toEqual([
+			expect.stringMatching(/^\/groves\/test-grove\/\.test-repo\.worktree\.deleting-\d+$/),
+		]);
+	});
+
+	it('still deletes the folder (in the background) when git refuses to remove it', async () => {
+		const worktreePath = '/groves/test-grove/test-repo.worktree';
+		vol.mkdirSync(worktreePath, { recursive: true });
+		vol.writeFileSync(`${worktreePath}/somefile.txt`, 'content');
+
+		const worktree = createMockWorktree({ worktreePath });
+		vi.mocked(mockGrovesService.getGroveById).mockReturnValue(createMockGroveRef());
+		vi.mocked(mockGrovesService.readGroveMetadata).mockReturnValue(createMockMetadata([worktree]));
+		vi.mocked(mockGitService.removeWorktree).mockResolvedValue({
+			success: false,
+			stdout: '',
+			stderr: 'fatal: cannot remove a locked working tree',
+			exitCode: 128,
+		});
+
+		const result = await service.closeWorktree('grove-1', worktreePath);
+
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([expect.stringContaining('locked working tree')]);
+		expect(vol.existsSync(worktreePath)).toBe(false);
+		expect(backgroundDeletedPaths()).toHaveLength(1);
 	});
 
 	it('should close the correct worktree when multiple exist', async () => {

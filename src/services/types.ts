@@ -44,6 +44,25 @@ export interface FileChangeStats {
 export type BranchUpstreamStatus = 'active' | 'gone' | 'none';
 
 /**
+ * The current branch's upstream, as reported by `git for-each-ref`
+ */
+export interface UpstreamTracking {
+	status: BranchUpstreamStatus;
+	/** Commits on the branch not yet on its upstream (0 when none/gone) */
+	ahead: number;
+}
+
+/**
+ * Git state of a worktree, gathered with one invocation of each git command
+ */
+export interface WorktreeStatus {
+	branch: string;
+	fileStats: FileChangeStats;
+	hasUnpushedCommits: boolean;
+	upstreamStatus: BranchUpstreamStatus;
+}
+
+/**
  * Result of a file copy operation
  */
 export interface FileCopyResult {

@@ -43,6 +43,7 @@ export type IDEConfigs = Partial<Record<IDEType, IDEConfig>>;
  * configured via {@link TerminalSettings.customCommand}.
  */
 export type TerminalId =
+	| 'herdr'
 	| 'konsole'
 	| 'kitty'
 	| 'gnome-terminal'

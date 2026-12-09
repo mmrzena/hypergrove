@@ -53,7 +53,7 @@ export function AgentSessionsProvider({ children }: { children: React.ReactNode 
 		const id = ++latestRef.current;
 		const next = await claudeSessionService.listTrackedSessions();
 		if (!cancelledRef.current && id === latestRef.current) {
-			setSessions(next);
+			setSessions((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
 		}
 	}, [claudeSessionService]);
 

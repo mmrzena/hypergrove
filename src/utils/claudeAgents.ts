@@ -165,6 +165,10 @@ export async function listClaudeAgentSessions(): Promise<ClaudeAgentInfo[]> {
  * The short session ID (first UUID segment) printed by `claude --bg`, e.g.
  * "936f9efe" for "936f9efe-5133-4ca4-8955-e20d41a2bd99".
  */
+export function sessionDisplayName(session: { name?: string }): string {
+	return session.name || 'claude';
+}
+
 export function shortSessionId(sessionId: string): string {
 	return sessionId.split('-')[0];
 }
@@ -198,6 +202,15 @@ export function agentMatchesWorktree(
 		return true;
 	}
 	return false;
+}
+
+export function agentsForWorktree(
+	agents: ClaudeAgentInfo[],
+	worktree: { worktreePath: string; bgSessionId?: string }
+): ClaudeAgentInfo[] {
+	return agents.filter((agent) =>
+		agentMatchesWorktree(agent, worktree.worktreePath, worktree.bgSessionId)
+	);
 }
 
 /**

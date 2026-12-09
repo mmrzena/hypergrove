@@ -1,36 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
-import { Box, type DOMElement, Text, useInput } from 'ink';
+import { Box, Text, useInput } from 'ink';
 
-import {
-	type InkMouseEvent,
-	getBoundingClientRect,
-	useOnPress,
-	useOnRelease,
-} from '@ink-tools/ink-mouse';
 import path from 'path';
 
+import { useService } from '../../di/index.js';
 import {
-	AgentSessionIndicator,
-	AgentStatusIcon,
-	getAgentStatusMeta,
-} from '../components/AgentSessionIndicator.js';
-import { useAgentSessions } from '../components/AgentSessionsContext.js';
-import { AsanaReferenceCell } from '../components/AsanaReferenceCell.js';
-import TextInput from '../components/GroveTextInput.js';
-import { MergeRequestCell } from '../components/MergeRequestCell.js';
-import { ClickableTile } from '../components/home/ClickableTile.js';
-import { useService } from '../di/index.js';
-import { useMergeRequestStatus } from '../hooks/useMergeRequestStatus.js';
-import { useNavigation } from '../navigation/useNavigation.js';
-import { getContextDisplayName } from '../services/WorkspaceService.js';
+	agentSessionOpenLabel,
+	useAgentSessionLauncher,
+} from '../../hooks/useAgentSessionLauncher.js';
+import { useMergeRequestStatus } from '../../hooks/useMergeRequestStatus.js';
+import { useNavigation } from '../../navigation/useNavigation.js';
 import {
 	getIDEDisplayName,
 	openIDEInPath,
 	openTerminalInPath,
 	resolveIDEForPath,
 	resolveTerminalId,
-} from '../services/index.js';
+} from '../../services/index.js';
 import {
 	AsanaPluginToken,
 	BackgroundSessionServiceToken,
@@ -41,25 +28,38 @@ import {
 	GrovesServiceToken,
 	SessionLauncherServiceToken,
 	SettingsServiceToken,
-	WorkspaceServiceToken,
-} from '../services/tokens.js';
-import type { BranchUpstreamStatus, FileChangeStats } from '../services/types.js';
-import type { IGroveConfigService } from '../storage/GroveConfigService.js';
-import type { Settings, Worktree, WorktreeReference } from '../storage/types.js';
+} from '../../services/tokens.js';
+import type { FileChangeStats, WorktreeStatus } from '../../services/types.js';
+import type { IGroveConfigService } from '../../storage/GroveConfigService.js';
+import type { Settings, Worktree, WorktreeReference } from '../../storage/types.js';
 import {
 	type ClaudeAgentInfo,
-	agentMatchesWorktree,
+	agentsForWorktree,
 	shortSessionId,
-} from '../utils/claudeAgents.js';
-import { parseAsanaTaskUrl } from '../utils/index.js';
-import { openUrl, wasLinkRecentlyOpened } from '../utils/links.js';
+} from '../../utils/claudeAgents.js';
+import { parseAsanaTaskUrl } from '../../utils/index.js';
+import { openUrl } from '../../utils/links.js';
+import { formatWorktreeRepo } from '../../utils/worktreeLabel.js';
+import { AgentSessionRow, DominantStatusCell } from '../AgentSessionIndicator.js';
+import { useAgentSessions } from '../AgentSessionsContext.js';
+import { AsanaReferenceCell } from '../AsanaReferenceCell.js';
+import TextInput from '../GroveTextInput.js';
+import { MergeRequestCell } from '../MergeRequestCell.js';
+import type { KeyHintItem } from '../ui/KeyBar.js';
+import { PANE_BORDER_ROWS, Pane, PaneSection } from '../ui/Pane.js';
+import {
+	MenuList,
+	RowCursor,
+	SelectableRows,
+	cycleIndex,
+	scrollWindow,
+} from '../ui/SelectableRows.js';
 
 interface WorktreeDetails {
 	worktree: Worktree;
 	branch: string;
-	fileStats: FileChangeStats;
-	hasUnpushedCommits: boolean;
-	upstreamStatus: BranchUpstreamStatus;
+	/** Undefined while loading, and for closed worktrees (no longer on disk). */
+	stats?: Omit<WorktreeStatus, 'branch'>;
 	/** Nesting depth in the fork tree (0 = root, >0 = forked from another worktree) */
 	depth: number;
 	/**
@@ -121,82 +121,15 @@ function orderWorktreesAsTree(details: WorktreeDetails[]): WorktreeDetails[] {
 	return ordered;
 }
 
-/** A single guide column: a full-height vertical line when `draw`, otherwise blank padding. */
-function VerticalGuide({ draw }: { draw: boolean }) {
-	if (!draw) {
-		return <Box flexShrink={0} width={1} marginRight={1} />;
+function treePrefix(detail: WorktreeDetails): string {
+	if (detail.depth === 0) {
+		return '';
 	}
-	return (
-		<Box
-			flexShrink={0}
-			marginRight={1}
-			borderStyle="single"
-			borderColor="gray"
-			borderTop={false}
-			borderBottom={false}
-			borderRight={false}
-			borderLeft={true}
-		/>
-	);
+	const guides = detail.ancestorGuides.map((draw) => (draw ? '│ ' : '  ')).join('');
+	return `${guides}${detail.isLastChild ? '└─' : '├─'}`;
 }
 
-/**
- * The elbow connector for a fork: a vertical line dropping from the parent above that turns right
- * (└─ for a last child, ├─ otherwise) into the worktree box, like a branch in a file explorer. For
- * a non-last child the line continues below the elbow to reach the next sibling.
- */
-function ElbowGuide({ isLast }: { isLast: boolean }) {
-	return (
-		<Box flexShrink={0} flexDirection="column" width={2}>
-			{/* Vertical line dropping from the parent down to the elbow (biased long to reach up) */}
-			<Box
-				flexGrow={2}
-				borderStyle="single"
-				borderColor="gray"
-				borderTop={false}
-				borderBottom={false}
-				borderRight={false}
-				borderLeft={true}
-			/>
-			<Text color="gray">{isLast ? '└─' : '├─'}</Text>
-			{isLast ? (
-				<Box flexGrow={1} />
-			) : (
-				<Box
-					flexGrow={1}
-					borderStyle="single"
-					borderColor="gray"
-					borderTop={false}
-					borderBottom={false}
-					borderRight={false}
-					borderLeft={true}
-				/>
-			)}
-		</Box>
-	);
-}
-
-/**
- * Renders the left-hand tree guides for a forked worktree: a vertical line for each ancestor level
- * that still has siblings below, then the elbow connector linking it to its parent.
- */
-function TreeGutter({ guides, isLast }: { guides: boolean[]; isLast: boolean }) {
-	return (
-		<>
-			{guides.map((draw, i) => (
-				<VerticalGuide key={i} draw={draw} />
-			))}
-			<ElbowGuide isLast={isLast} />
-		</>
-	);
-}
-
-// Format file change stats for display
 function formatFileStats(stats: FileChangeStats): string {
-	if (stats.total === 0) {
-		return 'Clean';
-	}
-
 	const parts: string[] = [];
 	if (stats.modified > 0) parts.push(`${stats.modified} modified`);
 	if (stats.added > 0) parts.push(`${stats.added} added`);
@@ -206,30 +139,24 @@ function formatFileStats(stats: FileChangeStats): string {
 	return parts.join(', ');
 }
 
-/**
- * Renders a single worktree panel. Shared between the grove detail list and the worktree actions
- * menu so both stay in sync. The list passes `showInitActions={false}` to keep rows compact; the
- * detail/actions view (and single-worktree mode) passes `showInitActions={true}`.
- */
-function WorktreePanel({
+function InfoRow({ label, children }: { label: string; children: React.ReactNode }) {
+	return (
+		<Box flexShrink={0}>
+			<Box width={8} flexShrink={0}>
+				<Text dimColor>{label}</Text>
+			</Box>
+			<Box flexShrink={1}>{children}</Box>
+		</Box>
+	);
+}
+
+function WorktreeInfo({
 	detail,
-	isSelected,
-	agentSessions,
-	showInitActions,
-	showSessions = true,
 	asanaEnabled = false,
 	onAttachAsana,
 }: {
 	detail: WorktreeDetails;
-	isSelected: boolean;
-	/** Live Claude sessions (interactive + background) matched to this worktree. */
-	agentSessions: ClaudeAgentInfo[];
-	showInitActions: boolean;
-	/** Whether to show the inline session indicator (hidden in the detail view, where session panels show status). */
-	showSessions?: boolean;
-	/** Whether the Asana plugin is enabled (controls the reference line / attach affordance). */
 	asanaEnabled?: boolean;
-	/** Called when the unlinked "Attach Asana" affordance is clicked. */
 	onAttachAsana?: () => void;
 }) {
 	const isClosed = detail.worktree.closed === true;
@@ -238,168 +165,162 @@ function WorktreePanel({
 		detail.branch,
 		!isClosed
 	);
-	const repoLabel = detail.worktree.projectPath
-		? `${detail.worktree.repositoryName}.${detail.worktree.projectPath}`
-		: detail.worktree.repositoryName;
-	const hasChanges = !isClosed && detail.fileStats.total > 0;
-	const hasSessions = showSessions && agentSessions.length > 0;
+	if (isClosed) {
+		return (
+			<Box flexDirection="column" flexShrink={0}>
+				<Text dimColor>Closed worktree</Text>
+				<InfoRow label="Branch">
+					<Text dimColor wrap="truncate-end">
+						{detail.branch}
+					</Text>
+				</InfoRow>
+			</Box>
+		);
+	}
+
+	const { stats } = detail;
+	const hasChanges = (stats?.fileStats.total ?? 0) > 0;
 
 	return (
-		<Box
-			flexGrow={1}
-			flexDirection="column"
-			borderStyle={isSelected ? 'round' : 'single'}
-			borderColor={isClosed ? 'gray' : isSelected ? 'cyan' : 'gray'}
-			paddingX={1}
-		>
-			{/* Worktree Name with Session Indicator */}
-			<Box>
-				<Text bold color={isClosed ? 'gray' : isSelected ? 'cyan' : undefined}>
-					{detail.worktree.name}
+		<Box flexDirection="column" flexShrink={0}>
+			<InfoRow label="Repo">
+				<Text wrap="truncate-end">{formatWorktreeRepo(detail.worktree)}</Text>
+			</InfoRow>
+			<InfoRow label="Branch">
+				<Text color="yellow" wrap="truncate-end">
+					{detail.branch}
+					{stats?.upstreamStatus === 'gone' && <Text color="green"> (merged)</Text>}
 				</Text>
-				{isClosed && <Text dimColor> (Closed)</Text>}
-				{!isClosed && hasSessions && (
-					<Box marginLeft={1}>
-						<AgentSessionIndicator sessions={agentSessions} detailed />
-					</Box>
-				)}
-			</Box>
-
-			{isClosed ? (
-				<Box>
-					<Text dimColor>Branch: {detail.branch}</Text>
-				</Box>
-			) : (
-				<>
-					{/* Repository (repo.project for monorepo) */}
-					<Box>
-						<Text dimColor>Repository: </Text>
-						<Text>{repoLabel}</Text>
-					</Box>
-
-					{/* Branch */}
-					<Box>
-						<Text dimColor>Branch: </Text>
-						<Text color="yellow">{detail.branch}</Text>
-						{detail.upstreamStatus === 'gone' && <Text color="green"> (Merged)</Text>}
-					</Box>
-
-					{/* File Changes + Merge Request status (same line) */}
-					<Box>
-						<Text dimColor>Files: </Text>
+			</InfoRow>
+			<InfoRow label="Files">
+				{stats ? (
+					<>
 						<Text color={hasChanges ? 'yellow' : 'green'}>
-							{hasChanges ? `${detail.fileStats.total} changed` : 'Clean'}
+							{hasChanges ? `${stats.fileStats.total} changed` : 'clean'}
 						</Text>
-						{hasChanges && <Text dimColor> ({formatFileStats(detail.fileStats)})</Text>}
-						<MergeRequestCell mr={mr} marginLeft={2} />
-					</Box>
-
-					{/* External reference line. Linked tasks always show; the "Attach Asana"
-					    affordance appears for unlinked worktrees only when the plugin is enabled. */}
-					{detail.worktree.reference?.type === 'asana' ? (
-						<AsanaReferenceCell url={detail.worktree.reference.url} />
-					) : asanaEnabled ? (
-						<AsanaReferenceCell onAttach={onAttachAsana} />
-					) : null}
-
-					{/* Unpushed Commits */}
-					{detail.hasUnpushedCommits && (
-						<Box>
-							<Text color="yellow">⚠ Unpushed commits</Text>
-						</Box>
-					)}
-
-					{/* InitActions Status (detail view only) */}
-					{showInitActions && detail.worktree.initActionsStatus && (
-						<Box>
-							<Text dimColor>Init Actions: </Text>
-							<Text color={detail.worktree.initActionsStatus.success ? 'green' : 'red'}>
-								{detail.worktree.initActionsStatus.success ? '✓' : '✗'}{' '}
-								{detail.worktree.initActionsStatus.successfulActions}/
-								{detail.worktree.initActionsStatus.totalActions} succeeded
+						{hasChanges && (
+							<Text dimColor wrap="truncate-end">
+								{' '}
+								({formatFileStats(stats.fileStats)})
 							</Text>
-						</Box>
-					)}
-				</>
+						)}
+						{stats.hasUnpushedCommits && <Text color="yellow"> · unpushed commits</Text>}
+					</>
+				) : (
+					<Text dimColor>checking…</Text>
+				)}
+			</InfoRow>
+			{mr && (
+				<InfoRow label="MR">
+					<MergeRequestCell mr={mr} />
+				</InfoRow>
+			)}
+			{detail.worktree.reference?.type === 'asana' ? (
+				<AsanaReferenceCell url={detail.worktree.reference.url} />
+			) : asanaEnabled ? (
+				<AsanaReferenceCell onAttach={onAttachAsana} />
+			) : null}
+			{detail.worktree.initActionsStatus && (
+				<InfoRow label="Init">
+					<Text color={detail.worktree.initActionsStatus.success ? 'green' : 'red'}>
+						{detail.worktree.initActionsStatus.success ? '✓' : '✗'}{' '}
+						{detail.worktree.initActionsStatus.successfulActions}/
+						{detail.worktree.initActionsStatus.totalActions} actions succeeded
+					</Text>
+				</InfoRow>
 			)}
 		</Box>
 	);
 }
 
-interface WorktreeAction {
-	label: string;
-	action: () => void;
-}
-
-/**
- * The list of worktree actions, rendered for both the multi-worktree actions
- * menu and the single-worktree inline actions. Clickable: pressing a row selects
- * it (like arrow navigation) and releasing runs it (like Enter).
- *
- * We attach a single click handler to the list container and derive the row from
- * the pointer's Y offset, rather than making each row independently clickable.
- * ink-mouse's hit-test bounds are inclusive on every edge (bottom = top +
- * height), so adjacent one-line rows share a boundary row and a per-row approach
- * would fire several actions for one click.
- */
-function WorktreeActionList({
-	actions,
-	selectedIndex,
-	onSelect,
-	onActivate,
+function WorktreeListRow({
+	detail,
+	selected,
+	focused,
+	sessions,
 }: {
-	actions: WorktreeAction[];
-	selectedIndex: number;
-	onSelect: (index: number) => void;
-	onActivate: (index: number) => void;
+	detail: WorktreeDetails;
+	selected: boolean;
+	focused: boolean;
+	sessions: ClaudeAgentInfo[];
 }) {
-	const ref = useRef<DOMElement>(null);
-
-	// Rows are contiguous and one line tall, so the clicked row index is simply
-	// the pointer's offset from the list's top. Returns null for non-left clicks
-	// or clicks outside the rows.
-	const rowFromEvent = (event: InkMouseEvent): number | null => {
-		if (event.button !== 'left') {
-			return null;
-		}
-		const rect = getBoundingClientRect(ref.current);
-		if (!rect) {
-			return null;
-		}
-		const row = event.y - rect.top;
-		return row >= 0 && row < actions.length ? row : null;
-	};
-
-	useOnPress(ref, (event) => {
-		const row = rowFromEvent(event);
-		if (row !== null) {
-			onSelect(row);
-		}
-	});
-	useOnRelease(ref, (event) => {
-		const row = rowFromEvent(event);
-		if (row !== null) {
-			onActivate(row);
-		}
-	});
+	const isClosed = detail.worktree.closed === true;
+	const prefix = treePrefix(detail);
 
 	return (
-		<Box ref={ref} flexDirection="column" marginBottom={1}>
-			{actions.map((action, index) => (
-				<Text key={action.label} color={selectedIndex === index ? 'cyan' : undefined}>
-					{selectedIndex === index ? '❯ ' : '  '}
-					{action.label}
+		<Box height={1}>
+			<RowCursor selected={selected} focused={focused} />
+			{prefix && (
+				<Box flexShrink={0}>
+					<Text color="gray">{prefix}</Text>
+				</Box>
+			)}
+			<DominantStatusCell sessions={sessions} />
+			<Box flexGrow={1} flexShrink={1} flexBasis={0}>
+				<Text
+					bold={selected}
+					color={isClosed ? 'gray' : selected && focused ? 'cyan' : undefined}
+					wrap="truncate-end"
+				>
+					{detail.worktree.name}
 				</Text>
-			))}
+			</Box>
+			<Box flexShrink={0} marginLeft={1}>
+				<WorktreeRowStatus detail={detail} />
+			</Box>
 		</Box>
 	);
 }
 
-interface GroveDetailScreenProps {
+function WorktreeRowStatus({ detail }: { detail: WorktreeDetails }) {
+	if (detail.worktree.closed) {
+		return <Text dimColor>closed</Text>;
+	}
+	const { stats } = detail;
+	if (!stats) {
+		return <Text dimColor>…</Text>;
+	}
+	if (stats.upstreamStatus === 'gone') {
+		return <Text color="green">merged</Text>;
+	}
+	const changed = stats.fileStats.total;
+	return (
+		<Text>
+			{stats.hasUnpushedCommits && <Text color="yellow">↑ </Text>}
+			{changed > 0 ? <Text color="yellow">●{changed}</Text> : <Text dimColor>✓</Text>}
+		</Text>
+	);
+}
+
+const SUBMENU_TITLES: Record<'launch' | 'session' | 'archiveConfirm', string> = {
+	launch: 'Launch Claude',
+	session: 'Session actions',
+	archiveConfirm: 'Terminate this session?',
+};
+
+interface GrovePanesProps {
 	groveId: string;
 	focusWorktreeName?: string;
 	/** When focusing a worktree on (re)mount, restore this action-list cursor (else 0). */
 	focusActionIndex?: number;
+	active: boolean;
+	height: number;
+	listWidth: number;
+	onExit: () => void;
+	onFocus: () => void;
+	renderFrame: (panes: React.ReactNode, hints: KeyHintItem[]) => React.ReactNode;
+}
+
+const STATS_TTL_MS = 10000;
+const statsCache = new Map<string, { status: WorktreeStatus; fetchedAt: number }>();
+
+function cachedStats(worktree: Worktree): Pick<WorktreeDetails, 'branch' | 'stats'> {
+	const cached = statsCache.get(worktree.worktreePath)?.status;
+	if (!cached) {
+		return { branch: worktree.branch };
+	}
+	const { branch, ...stats } = cached;
+	return { branch, stats };
 }
 
 /**
@@ -454,14 +375,14 @@ async function getIDEConfigForWorktree(
 }
 
 /**
- * The active modal/panel of the grove detail screen, modelled as one discriminated union so
+ * The active mode of the grove panes, modelled as one discriminated union so
  * invalid combinations (e.g. the init-log viewer open while the Claude submenu is active) are
  * unrepresentable. Plain cursor state (selectedIndex / selectedActionIndex / submenuIndex) and
  * fetched data live outside this union — they persist across modes, like the worktree list cursor.
  *
  * - `list`        — multi-worktree list (the base view when there is more than one worktree).
- * - `actions`     — the worktree actions menu. The base view in single-worktree mode (always shown
- *                   inline); an overlay in multi-worktree mode.
+ * - `actions`     — focus on the detail pane (Claude rows + actions). Always the mode in
+ *                   single-worktree groves.
  * - `claudeSubmenu` — the Claude launch / per-session / archive-confirm submenu.
  * - `asanaAttach` — the "paste the Asana task URL" prompt.
  * - `initLog`     — the init-actions log viewer.
@@ -473,12 +394,18 @@ type UIMode =
 	| { type: 'asanaAttach'; worktreePath: string; input: string; error: string; busy: boolean }
 	| { type: 'initLog'; content: string };
 
-export function GroveDetailScreen({
+export function GrovePanes({
 	groveId,
 	focusWorktreeName,
 	focusActionIndex,
-}: GroveDetailScreenProps) {
-	const { goBack, navigate, replace } = useNavigation();
+	active,
+	height,
+	listWidth,
+	onExit,
+	onFocus,
+	renderFrame,
+}: GrovePanesProps) {
+	const { goHome, navigate, replace } = useNavigation();
 	const gitService = useService(GitServiceToken);
 	const claudeSessionService = useService(ClaudeSessionServiceToken);
 	const sessionLauncherService = useService(SessionLauncherServiceToken);
@@ -487,56 +414,50 @@ export function GroveDetailScreen({
 	const grovesService = useService(GrovesServiceToken);
 	const groveService = useService(GroveServiceToken);
 	const settingsService = useService(SettingsServiceToken);
-	const workspaceService = useService(WorkspaceServiceToken);
 	const asanaPlugin = useService(AsanaPluginToken);
 	const asanaEnabled = asanaPlugin.isEnabled();
 	const [loading, setLoading] = useState(true);
 	const [groveName, setGroveName] = useState('');
-	const [grovePath, setGrovePath] = useState('');
 	const [worktreeDetails, setWorktreeDetails] = useState<WorktreeDetails[]>([]);
 	const [selectedIndex, setSelectedIndex] = useState(0);
 	const [error, setError] = useState<string | null>(null);
 	const [resultMessage, setResultMessage] = useState<string | null>(null);
-	// The active modal/panel. Plain cursors (below) persist across mode changes.
+	// The active mode. Plain cursors (below) persist across mode changes.
 	const [uiMode, setUIMode] = useState<UIMode>({ type: 'list' });
 	// Cursor into the combined worktree-actions list (Claude rows + worktreeActions).
 	const [selectedActionIndex, setSelectedActionIndex] = useState(0);
 	// Cursor into the active Claude submenu's options.
 	const [submenuIndex, setSubmenuIndex] = useState(0);
 	// Live + suspended Claude sessions, polled centrally (see AgentSessionsProvider).
-	// Drives the per-worktree status icons + panels.
 	const {
 		sessions: agentSessions,
 		refresh: refreshAgentSessions,
 		removeSession: removeAgentSession,
 	} = useAgentSessions();
+	const openAgentSession = useAgentSessionLauncher();
 	// Launching a Claude session blocks (spawnSync / $EDITOR), which freezes the
 	// Ink render loop. We show a loading screen first and run the blocking work
 	// from an effect on the next tick, so the feedback paints before we block.
 	const [launchingMessage, setLaunchingMessage] = useState<string | null>(null);
 	const launchRunnerRef = useRef<(() => void | Promise<void>) | null>(null);
 
-	// Get workspace context to display workspace name
-	const workspaceContext = workspaceService.getCurrentContext();
-	const workspaceName = getContextDisplayName(workspaceContext);
 	// Whether closed worktrees are shown. Defaults to hidden and is not persisted.
 	const [showClosed, setShowClosed] = useState(false);
 
-	// Single-worktree groves show their actions inline; the multi-worktree list/overlay split
-	// does not apply. Computed early because the mode helpers below depend on it.
+	// Single-worktree groves keep focus on the detail pane. Computed early because the mode
+	// helpers below depend on it.
 	const isSingleWorktreeMode = worktreeDetails.length === 1;
 
-	// Return to the selected worktree's detail (the actions view) after closing an in-screen
-	// overlay (Claude submenu, init-log viewer, Asana attach) or finishing an in-screen action.
-	// In single-worktree mode this is the always-visible inline detail; in multi-worktree mode
-	// it's the actions overlay for the selected worktree. Cursor state is intentionally preserved.
-	// Backing out of the detail itself (to the list / home) is handled by the 'actions' Esc branch.
+	// Return focus to the selected worktree's detail pane after closing the Claude submenu,
+	// init-log viewer or Asana attach prompt. Cursor state is intentionally preserved.
+	// Backing out of the detail itself (to the worktree list / groves column) is handled by the
+	// 'actions' Esc branch.
 	const returnToDetail = () => {
 		setUIMode({ type: 'actions' });
 	};
 
 	// Before navigating to a worktree sub-screen (fork / close / archived sessions), stamp the
-	// selected worktree AND the current action-list cursor into this screen's own history entry.
+	// selected worktree AND the current action-list cursor into the groveDetail history entry.
 	// The navigation layer pushes the just-replaced entry to history, so goBack() restores the
 	// worktree's detail (focus opens its actions) with the same action row still selected instead
 	// of the bare list. Single-worktree mode opens its inline detail regardless.
@@ -551,8 +472,10 @@ export function GroveDetailScreen({
 		}
 	};
 
-	// Load grove details on mount
-	useEffect(() => {
+	// Layout effect: the metadata part is synchronous, so the panes render without a loading frame.
+	useLayoutEffect(() => {
+		let cancelled = false;
+
 		async function loadDetails() {
 			try {
 				const groveRef = grovesService.getGroveById(groveId);
@@ -563,7 +486,6 @@ export function GroveDetailScreen({
 				}
 
 				setGroveName(groveRef.name);
-				setGrovePath(groveRef.path);
 
 				const metadata = grovesService.readGroveMetadata(groveRef.path);
 				if (!metadata) {
@@ -572,44 +494,19 @@ export function GroveDetailScreen({
 					return;
 				}
 
-				// Fetch details for each worktree in parallel
-				const detailsPromises = metadata.worktrees.map(async (worktree) => {
-					// Skip git checks for closed worktrees (no longer on disk)
-					if (worktree.closed) {
-						return {
-							worktree,
-							branch: worktree.branch,
-							fileStats: { modified: 0, added: 0, deleted: 0, untracked: 0, total: 0 },
-							hasUnpushedCommits: false,
-							upstreamStatus: 'none' as const,
-							depth: 0,
-							ancestorGuides: [],
-							isLastChild: true,
-						};
-					}
-
-					const [branch, fileStats, hasUnpushed, upstreamStatus] = await Promise.all([
-						gitService.getCurrentBranch(worktree.worktreePath),
-						gitService.getFileChangeStats(worktree.worktreePath),
-						gitService.hasUnpushedCommits(worktree.worktreePath),
-						gitService.getBranchUpstreamStatus(worktree.worktreePath),
-					]);
-
-					return {
+				// Render from metadata immediately; git stats (seconds per worktree in big repos)
+				// are filled in below as each worktree's commands finish.
+				const details = orderWorktreesAsTree(
+					metadata.worktrees.map((worktree) => ({
 						worktree,
-						branch,
-						fileStats,
-						hasUnpushedCommits: hasUnpushed,
-						upstreamStatus,
+						...cachedStats(worktree),
 						depth: 0,
 						ancestorGuides: [],
 						isLastChild: true,
-					};
-				});
-
-				// Order worktrees as a fork tree (parents followed by their forks) and assign depth.
-				const details = orderWorktreesAsTree(await Promise.all(detailsPromises));
+					}))
+				);
 				setWorktreeDetails(details);
+				void loadWorktreeStats(metadata.worktrees.filter((w) => !w.closed));
 
 				// If focusWorktreeName is provided, select that worktree and show actions
 				if (focusWorktreeName && details.length > 1) {
@@ -650,7 +547,36 @@ export function GroveDetailScreen({
 			}
 		}
 
+		async function loadWorktreeStats(worktrees: Worktree[]) {
+			await Promise.all(
+				worktrees.map(async (worktree) => {
+					const path = worktree.worktreePath;
+					const cached = statsCache.get(path);
+					if (cached && Date.now() - cached.fetchedAt < STATS_TTL_MS) {
+						return;
+					}
+					let status: WorktreeStatus;
+					try {
+						status = await gitService.getWorktreeStatus(path);
+					} catch {
+						return;
+					}
+					statsCache.set(path, { status, fetchedAt: Date.now() });
+					if (cancelled) {
+						return;
+					}
+					const { branch, ...stats } = status;
+					setWorktreeDetails((prev) =>
+						prev.map((d) => (d.worktree.worktreePath === path ? { ...d, branch, stats } : d))
+					);
+				})
+			);
+		}
+
 		loadDetails();
+		return () => {
+			cancelled = true;
+		};
 	}, [groveId]);
 
 	// Run a pending launch once its loading screen has been committed/painted.
@@ -677,20 +603,9 @@ export function GroveDetailScreen({
 		setLaunchingMessage(message);
 	};
 
-	// Live Claude sessions (interactive + background) matched to a worktree: by
-	// the background session's short id, or by any session whose cwd is inside
-	// the worktree directory (covers interactive claudes and monorepo subdirs).
-	const getAgentSessionsForWorktree = (worktree: Worktree): ClaudeAgentInfo[] => {
-		// `agentSessions` is already reconciled (archived sessions excluded), so we
-		// only need to match the live ones to this worktree.
-		return agentSessions.filter((agent) =>
-			agentMatchesWorktree(agent, worktree.worktreePath, worktree.bgSessionId)
-		);
-	};
-
 	// Worktree action handlers
 	// Persist a worktree's background session id (and reflect it locally so the
-	// session panel appears without a full reload). Shared by the launch actions.
+	// session row appears without a full reload). Shared by the launch actions.
 	const persistBackgroundSession = (worktree: Worktree, sessionId: string, sessionName?: string) => {
 		try {
 			groveService.setWorktreeBackgroundSession(
@@ -750,7 +665,7 @@ export function GroveDetailScreen({
 	};
 
 	// Instant Claude: edit the prompt template, dispatch a background session via
-	// `claude --bg`, and persist its session id so a tracked session panel appears.
+	// `claude --bg`, and persist its session id so a tracked session row appears.
 	const handleInstantClaude = () => {
 		const selected = worktreeDetails[selectedIndex].worktree;
 		const targetPath = getWorktreePath(selected);
@@ -848,49 +763,20 @@ export function GroveDetailScreen({
 			});
 	};
 
-	// Attach to a background session (`claude attach <short id>`).
-	const handleAttachSession = (session: ClaudeAgentInfo) => {
+	const handleOpenSession = (session: ClaudeAgentInfo) => {
 		const selected = worktreeDetails[selectedIndex].worktree;
-		const targetPath = getWorktreePath(selected);
-		beginLaunch(`Attaching to Claude in ${selected.repositoryName}…`, async () => {
-			const result = await sessionLauncherService.attachSession(
-				shortSessionId(session.sessionId ?? ''),
-				targetPath,
-				selected.repositoryPath,
-				selected.projectPath,
-				undefined,
+		const verb = session.kind === 'background' ? 'Attaching to' : 'Resuming';
+		beginLaunch(`${verb} Claude in ${selected.repositoryName}…`, async () => {
+			const result = await openAgentSession(session, {
+				workingDir: getWorktreePath(selected),
+				repositoryPath: selected.repositoryPath,
+				projectPath: selected.projectPath,
 				groveName,
-				selected.name
-			);
+				worktreeName: selected.name,
+			});
 			finishLaunch(
 				result.success,
-				result.success ? `Attaching to Claude in ${selected.repositoryName}` : result.message
-			);
-		});
-	};
-
-	// Resume a standard (interactive) session (`claude --resume <session id>`).
-	const handleResumeSession = async (session: ClaudeAgentInfo) => {
-		const selected = worktreeDetails[selectedIndex].worktree;
-		const targetPath = getWorktreePath(selected);
-		const settings = settingsService.readSettings();
-		const terminal = await resolveTerminalId(settings);
-		if (!terminal) {
-			returnToDetail();
-			setError('No supported terminal found. Configure one in Settings → Terminal.');
-			return;
-		}
-		beginLaunch(`Resuming Claude session in ${selected.repositoryName}…`, async () => {
-			const result = await sessionLauncherService.resumeSession(
-				session.sessionId ?? '',
-				targetPath,
-				terminal,
-				groveName,
-				selected.name
-			);
-			finishLaunch(
-				result.success,
-				result.success ? `Resuming Claude session in ${selected.repositoryName}` : result.message
+				result.success ? `${verb} Claude in ${selected.repositoryName}` : result.message
 			);
 		});
 	};
@@ -1030,7 +916,7 @@ export function GroveDetailScreen({
 			.then((task) => {
 				const reference: WorktreeReference = { type: 'asana', id: parsed.gid, url: task.url };
 				groveService.setWorktreeReference(groveId, worktreePath, reference);
-				// Reflect the new reference locally so the panel updates without a full reload.
+				// Reflect the new reference locally so the pane updates without a full reload.
 				setWorktreeDetails((prev) =>
 					prev.map((d) =>
 						d.worktree.worktreePath === worktreePath
@@ -1070,8 +956,7 @@ export function GroveDetailScreen({
 	const selectedWorktree = worktreeDetails[selectedIndex]?.worktree;
 	const isSelectedWorktreeClosed = selectedWorktree?.closed === true;
 
-	// Non-Claude worktree actions. Claude launching/resuming lives in the Claude
-	// panels below the worktree panel (see renderClaudeSection).
+	// Non-Claude worktree actions; Claude rows are rendered above them (see renderDetailBody).
 	const worktreeActions = isSelectedWorktreeClosed
 		? []
 		: [
@@ -1107,8 +992,8 @@ export function GroveDetailScreen({
 			];
 
 	// Claude sessions tracked to the worktree whose actions are shown.
-	const actionsSessions = selectedWorktree ? getAgentSessionsForWorktree(selectedWorktree) : [];
-	// The actions list is: [Launch Claude, ...one row per session, ...worktreeActions].
+	const actionsSessions = selectedWorktree ? agentsForWorktree(agentSessions, selectedWorktree) : [];
+	// The actions list is: [...one row per session, Launch Claude, ...worktreeActions].
 	const claudeRowCount = isSelectedWorktreeClosed ? 0 : 1 + actionsSessions.length;
 	const totalActionItems = claudeRowCount + worktreeActions.length;
 
@@ -1165,23 +1050,14 @@ export function GroveDetailScreen({
 			return [];
 		}
 		if (uiMode.mode === 'session') {
-			const isBackground = session.kind === 'background';
 			return [
-				isBackground
-					? {
-							label: 'Attach',
-							run: () => {
-								returnToDetail();
-								handleAttachSession(session);
-							},
-						}
-					: {
-							label: 'Resume',
-							run: () => {
-								returnToDetail();
-								handleResumeSession(session);
-							},
-						},
+				{
+					label: agentSessionOpenLabel(session),
+					run: () => {
+						returnToDetail();
+						handleOpenSession(session);
+					},
+				},
 				{
 					label: 'Terminate',
 					run: () => {
@@ -1245,20 +1121,35 @@ export function GroveDetailScreen({
 		return current; // All closed, stay put
 	};
 
-	// Closed worktrees are hidden by default; track which ones are visible
 	const closedCount = worktreeDetails.filter((d) => d.worktree.closed).length;
 	const hasClosed = closedCount > 0;
-	const visibleDetails = showClosed
-		? worktreeDetails
-		: worktreeDetails.filter((d) => !d.worktree.closed);
+	const hasMerged = worktreeDetails.some(
+		(d) => !d.worktree.closed && d.stats?.upstreamStatus === 'gone'
+	);
+	const listFocused = active && uiMode.type === 'list';
+	const groveKeysActive = active && (listFocused || isSingleWorktreeMode);
 
-	// Mouse: pressing a worktree panel selects it (like arrow navigation), and
-	// releasing on it opens its actions (like Enter). Closed worktrees are
-	// non-interactive, matching the keyboard which skips them.
+	const handleGroveKey = (input: string) => {
+		if (input === 'C' && hasMerged) {
+			navigate('closeMergedWorktrees', { groveId });
+		} else if (input === 'c') {
+			navigate('closeGrove', { groveId });
+		} else if (input === 'a') {
+			navigate('addWorktree', { groveId });
+		} else if (input === 'd') {
+			setShowClosed((prev) => !prev);
+		} else if (input === 'r' && asanaEnabled) {
+			handleReferenceShortcut();
+		} else if (input === 's') {
+			goHome({ view: 'sessions' });
+		}
+	};
+
 	const handleWorktreePress = (index: number) => {
 		if (worktreeDetails[index]?.worktree.closed) {
 			return;
 		}
+		onFocus();
 		setSelectedIndex(index);
 	};
 
@@ -1286,16 +1177,16 @@ export function GroveDetailScreen({
 	// between modes (especially Esc) are explicit per branch.
 	useInput(
 		(input, key) => {
-			// An error (from a failed action) takes over the screen; Esc dismisses it. A failed
+			// An error (from a failed action) takes over the panes; Esc dismisses it. A failed
 			// action returns to the worktree detail; a grove that failed to load (no worktrees)
-			// leaves the screen entirely.
+			// hands focus back to the groves column.
 			if (error) {
 				if (key.escape) {
 					setError(null);
 					if (worktreeDetails.length > 0) {
 						returnToDetail();
 					} else {
-						goBack();
+						onExit();
 					}
 				}
 				return;
@@ -1320,249 +1211,162 @@ export function GroveDetailScreen({
 					// Claude submenu navigation (launch / per-session / archive confirm).
 					const options = getClaudeSubmenuOptions();
 					if (key.escape) {
-						// archiveConfirm steps back to the per-session menu; launch/session close the
-						// submenu back to the worktree detail (the Claude panels + actions list).
 						if (uiMode.mode === 'archiveConfirm') {
 							setUIMode({ type: 'claudeSubmenu', mode: 'session', sessionId: uiMode.sessionId });
 						} else {
 							returnToDetail();
 						}
 						setSubmenuIndex(0);
-					} else if (key.upArrow && options.length > 0) {
-						setSubmenuIndex((prev) => (prev > 0 ? prev - 1 : options.length - 1));
-					} else if (key.downArrow && options.length > 0) {
-						setSubmenuIndex((prev) => (prev < options.length - 1 ? prev + 1 : 0));
+					} else if ((key.upArrow || input === 'k') && options.length > 0) {
+						setSubmenuIndex((prev) => cycleIndex(prev, -1, options.length));
+					} else if ((key.downArrow || input === 'j') && options.length > 0) {
+						setSubmenuIndex((prev) => cycleIndex(prev, 1, options.length));
 					} else if (key.return && options.length > 0) {
 						options[Math.min(submenuIndex, options.length - 1)].run();
 					}
 					return;
 				}
 				case 'actions': {
-					// Actions menu navigation (the inline menu in single-worktree mode, or the
-					// overlay in multi-worktree mode).
-					if (key.escape) {
-						if (!isSingleWorktreeMode) {
-							// Multiple worktrees: close the actions overlay back to the list.
-							setUIMode({ type: 'list' });
-							setSelectedActionIndex(0);
-						} else {
-							// Single worktree: go back to home.
-							goBack();
-						}
-					} else if (
-						(key.leftArrow || key.rightArrow) &&
-						claudeRowCount > 1 &&
-						selectedActionIndex < claudeRowCount
-					) {
-						// The Claude panels sit side by side, so left/right cycle between them.
-						const dir = key.rightArrow ? 1 : -1;
-						setSelectedActionIndex((prev) => (prev + dir + claudeRowCount) % claudeRowCount);
-					} else if (key.upArrow && totalActionItems > 0) {
-						// Up/down move between the Claude panel block and the menu below it;
-						// the panels (left/right) count as a single row here.
-						setSelectedActionIndex((prev) => {
-							if (claudeRowCount > 0 && prev < claudeRowCount) {
-								return totalActionItems - 1;
-							}
-							if (claudeRowCount > 0 && prev === claudeRowCount) {
-								return 0;
-							}
-							return prev > 0 ? prev - 1 : totalActionItems - 1;
-						});
-					} else if (key.downArrow && totalActionItems > 0) {
-						setSelectedActionIndex((prev) => {
-							if (claudeRowCount > 0 && prev < claudeRowCount) {
-								return claudeRowCount;
-							}
-							return prev < totalActionItems - 1 ? prev + 1 : 0;
-						});
+					if ((key.escape || key.leftArrow || input === 'h') && !isSingleWorktreeMode) {
+						setUIMode({ type: 'list' });
+						setSelectedActionIndex(0);
+					} else if (key.escape || key.leftArrow || input === 'h') {
+						onExit();
+					} else if ((key.upArrow || input === 'k') && totalActionItems > 0) {
+						setSelectedActionIndex((prev) => cycleIndex(prev, -1, totalActionItems));
+					} else if ((key.downArrow || input === 'j') && totalActionItems > 0) {
+						setSelectedActionIndex((prev) => cycleIndex(prev, 1, totalActionItems));
 					} else if (key.return && totalActionItems > 0) {
 						activateActionItem(Math.min(selectedActionIndex, totalActionItems - 1));
-					} else if (input === 'C' && isSingleWorktreeMode) {
-						// Close all merged worktrees (Shift+C)
-						const hasMerged = worktreeDetails.some(
-							(d) => !d.worktree.closed && d.upstreamStatus === 'gone'
-						);
-						if (hasMerged) {
-							navigate('closeMergedWorktrees', { groveId });
-						}
-					} else if (input === 'c' && isSingleWorktreeMode) {
-						// Allow closing grove from single-worktree mode
-						navigate('closeGrove', { groveId });
-					} else if (input === 'a' && isSingleWorktreeMode) {
-						// Allow adding worktree from single-worktree mode
-						navigate('addWorktree', { groveId });
-					} else if (input === 'd' && isSingleWorktreeMode) {
-						// Toggle visibility of closed worktrees
-						setShowClosed((prev) => !prev);
-					} else if (input === 'r' && isSingleWorktreeMode && asanaEnabled) {
-						// Open or attach the worktree's Asana reference
-						handleReferenceShortcut();
+					} else if (groveKeysActive) {
+						handleGroveKey(input);
 					}
 					return;
 				}
 				case 'list': {
-					// Main screen navigation (multiple worktrees)
-					if (key.escape) {
-						goBack();
-					} else if (key.upArrow && worktreeDetails.length > 0) {
+					if (key.escape || key.leftArrow || input === 'h') {
+						onExit();
+					} else if ((key.upArrow || input === 'k') && worktreeDetails.length > 0) {
 						setSelectedIndex((prev) => findNextOpenIndex(prev, -1));
-					} else if (key.downArrow && worktreeDetails.length > 0) {
+					} else if ((key.downArrow || input === 'j') && worktreeDetails.length > 0) {
 						setSelectedIndex((prev) => findNextOpenIndex(prev, 1));
 					} else if (
-						key.return &&
+						(key.return || key.rightArrow || input === 'l') &&
 						worktreeDetails.length > 0 &&
 						!worktreeDetails[selectedIndex]?.worktree.closed
 					) {
 						setUIMode({ type: 'actions' });
 						setSelectedActionIndex(0);
-					} else if (input === 'C') {
-						// Close all merged worktrees (Shift+C)
-						const hasMerged = worktreeDetails.some(
-							(d) => !d.worktree.closed && d.upstreamStatus === 'gone'
-						);
-						if (hasMerged) {
-							navigate('closeMergedWorktrees', { groveId });
-						}
-					} else if (input === 'c') {
-						navigate('closeGrove', { groveId });
-					} else if (input === 'a') {
-						navigate('addWorktree', { groveId });
-					} else if (input === 'd') {
-						// Toggle visibility of closed worktrees
-						setShowClosed((prev) => !prev);
-					} else if (input === 'r' && asanaEnabled) {
-						// Open or attach the selected worktree's Asana reference
-						handleReferenceShortcut();
+					} else {
+						handleGroveKey(input);
 					}
 					return;
 				}
 			}
 		},
-		{ isActive: !resultMessage && !launchingMessage }
+		{ isActive: active && !resultMessage && !launchingMessage }
 	);
 
-	// Renders the Claude section shown in the worktree actions/detail view: the
-	// active submenu, or the "Launch Claude" panel followed by one panel per
-	// tracked session.
-	const renderClaudeSection = () => {
+	const detailFocused = active && (uiMode.type === 'actions' || uiMode.type === 'claudeSubmenu');
+	const focusDetail = () => {
+		onFocus();
+		if (uiMode.type === 'list' && !isSelectedWorktreeClosed) {
+			setUIMode({ type: 'actions' });
+		}
+	};
+
+	const renderDetailBody = () => {
+		if (uiMode.type === 'claudeSubmenu') {
+			const options = getClaudeSubmenuOptions();
+			const title = SUBMENU_TITLES[uiMode.mode];
+			return (
+				<>
+					<PaneSection label={title} />
+					{uiMode.mode === 'archiveConfirm' && (
+						<Text dimColor>
+							This terminates the running Claude session (`claude rm`) and removes it from Grove. You can
+							always resume the session later.
+						</Text>
+					)}
+					<MenuList
+						labels={options.map((opt) => opt.label)}
+						selectedIndex={submenuIndex}
+						focused
+						onSelect={setSubmenuIndex}
+						onActivate={(i) => {
+							setSubmenuIndex(i);
+							options[i]?.run();
+						}}
+					/>
+				</>
+			);
+		}
+
 		if (isSelectedWorktreeClosed) {
 			return null;
 		}
 
-		if (uiMode.type === 'claudeSubmenu') {
-			const options = getClaudeSubmenuOptions();
-			const title =
-				uiMode.mode === 'launch'
-					? 'Launch Claude'
-					: uiMode.mode === 'archiveConfirm'
-						? 'Terminate this session?'
-						: 'Session actions';
-			return (
-				<Box flexDirection="column" marginBottom={1}>
-					<Box marginBottom={1}>
-						<Text bold color="green">
-							{title}
-						</Text>
-					</Box>
-					{uiMode.mode === 'archiveConfirm' && (
-						<Box marginBottom={1}>
-							<Text dimColor>
-								This terminates the running Claude session (`claude rm`) and removes it from Grove. You can
-								always resume the session later.
-							</Text>
-						</Box>
-					)}
-					{options.map((opt, i) => (
-						<Text key={opt.label} color={submenuIndex === i ? 'cyan' : undefined}>
-							{submenuIndex === i ? '❯ ' : '  '}
-							{opt.label}
-						</Text>
-					))}
-					<Box marginTop={1}>
-						<Text dimColor>↑↓ Navigate • Enter Select • ESC Back</Text>
-					</Box>
-				</Box>
-			);
-		}
-
 		const launchIndex = actionsSessions.length;
-		const launchSelected = selectedActionIndex === launchIndex;
-		const panelWidth = 42;
+		const launchSelected = detailFocused && selectedActionIndex === launchIndex;
 
 		return (
-			<Box flexDirection="row" flexWrap="wrap" marginBottom={1}>
-				{/* One panel per tracked session (rows 0..N-1) */}
-				{actionsSessions.map((session, i) => {
-					const isSel = selectedActionIndex === i;
-					const meta = getAgentStatusMeta(session.status);
-					const status = session.status ?? 'unknown';
-					const statusText =
-						session.waitingFor && (status === 'waiting' || status === 'blocked')
-							? `${status} — ${session.waitingFor}`
-							: status;
-					return (
-						<ClickableTile
-							key={session.sessionId ?? i}
-							onPress={() => setSelectedActionIndex(i)}
-							onRelease={() => activateActionItem(i)}
-						>
-							<Box
-								borderStyle={isSel ? 'round' : 'single'}
-								borderColor={isSel ? 'cyan' : 'gray'}
-								paddingX={1}
-								marginRight={1}
-								marginBottom={1}
-								width={panelWidth}
-								flexDirection="column"
-							>
-								<Text bold color={isSel ? 'cyan' : undefined} wrap="truncate-end">
-									{session.name || shortSessionId(session.sessionId ?? '')}
-								</Text>
-								<Box>
-									<Text dimColor>Status: </Text>
-									<AgentStatusIcon status={session.status} />
-									<Text color={meta.color} wrap="truncate-end">
-										{' '}
-										{statusText}
-									</Text>
-								</Box>
-								<Text dimColor wrap="truncate-end">
-									ID: {shortSessionId(session.sessionId ?? '') || 'unknown'}
-								</Text>
-							</Box>
-						</ClickableTile>
-					);
-				})}
-
-				{/* Launch Claude panel (last row), sized to match the session panels */}
-				<ClickableTile
-					onPress={() => setSelectedActionIndex(launchIndex)}
-					onRelease={() => activateActionItem(launchIndex)}
+			<>
+				<PaneSection
+					label={`Claude${actionsSessions.length > 0 ? ` (${actionsSessions.length})` : ''}`}
+				/>
+				<SelectableRows
+					count={actionsSessions.length + 1}
+					onSelect={(i) => {
+						focusDetail();
+						setSelectedActionIndex(i);
+					}}
+					onActivate={activateActionItem}
 				>
-					<Box
-						borderStyle={launchSelected ? 'round' : 'single'}
-						borderColor={launchSelected ? 'cyan' : 'gray'}
-						paddingX={1}
-						marginRight={1}
-						marginBottom={1}
-						width={panelWidth}
-						flexDirection="column"
-						justifyContent="center"
-					>
-						<Text bold color={launchSelected ? 'cyan' : undefined}>
-							＋ Launch Claude
+					{actionsSessions.map((session, i) => {
+						const isSel = detailFocused && selectedActionIndex === i;
+						return (
+							<AgentSessionRow
+								key={session.sessionId ?? i}
+								session={session}
+								selected={isSel}
+								cursor={<RowCursor selected={isSel} />}
+								suffix={shortSessionId(session.sessionId ?? '')}
+							/>
+						);
+					})}
+					<Box height={1}>
+						<RowCursor selected={launchSelected} />
+						<Text bold={launchSelected} color={launchSelected ? 'cyan' : 'green'}>
+							+ Launch Claude
 						</Text>
-						<Text dimColor>Background or</Text>
-						<Text dimColor>standard session</Text>
 					</Box>
-				</ClickableTile>
-			</Box>
+				</SelectableRows>
+
+				<PaneSection label="Actions" />
+				<MenuList
+					labels={worktreeActions.map((action) => action.label)}
+					selectedIndex={selectedActionIndex - claudeRowCount}
+					focused={detailFocused}
+					onSelect={(i) => {
+						focusDetail();
+						setSelectedActionIndex(claudeRowCount + i);
+					}}
+					onActivate={handleActionActivate}
+				/>
+			</>
 		);
 	};
 
+	const frame = (body: React.ReactNode) =>
+		renderFrame(
+			<Pane title={groveName || 'Grove'} focused={active} flexGrow={1}>
+				{body}
+			</Pane>,
+			[{ keys: 'esc', label: 'back' }]
+		);
+
 	if (launchingMessage) {
-		return (
+		return frame(
 			<Box flexDirection="column" padding={1}>
 				<Text color="cyan">{launchingMessage}</Text>
 				<Box marginTop={1}>
@@ -1573,7 +1377,7 @@ export function GroveDetailScreen({
 	}
 
 	if (loading) {
-		return (
+		return frame(
 			<Box flexDirection="column" padding={1}>
 				<Text>Loading grove details...</Text>
 			</Box>
@@ -1581,18 +1385,15 @@ export function GroveDetailScreen({
 	}
 
 	if (error) {
-		return (
+		return frame(
 			<Box flexDirection="column" padding={1}>
 				<Text color="red">Error: {error}</Text>
-				<Box marginTop={1}>
-					<Text dimColor>Press ESC to go back</Text>
-				</Box>
 			</Box>
 		);
 	}
 
 	if (resultMessage) {
-		return (
+		return frame(
 			<Box flexDirection="column" padding={1}>
 				<Text color="green">{resultMessage}</Text>
 			</Box>
@@ -1600,34 +1401,21 @@ export function GroveDetailScreen({
 	}
 
 	if (uiMode.type === 'initLog') {
-		return (
+		return frame(
 			<Box flexDirection="column" padding={1}>
-				{/* Header */}
 				<Box marginBottom={1} flexDirection="column">
 					<Text bold color="green">
 						Init Actions Log
 					</Text>
 					{worktreeDetails[selectedIndex] && (
-						<Box>
-							<Text dimColor>
-								{worktreeDetails[selectedIndex].worktree.repositoryName}
-								{worktreeDetails[selectedIndex].worktree.projectPath &&
-									` / ${worktreeDetails[selectedIndex].worktree.projectPath}`}
-							</Text>
-						</Box>
+						<Text dimColor>{formatWorktreeRepo(worktreeDetails[selectedIndex].worktree)}</Text>
 					)}
 				</Box>
 
-				{/* Log Content */}
 				<Box flexDirection="column" borderStyle="single" borderColor="gray" padding={1}>
 					{uiMode.content.split('\n').map((line, index) => (
 						<Text key={index}>{line}</Text>
 					))}
-				</Box>
-
-				{/* Help text */}
-				<Box marginTop={1}>
-					<Text dimColor>ESC Close</Text>
 				</Box>
 			</Box>
 		);
@@ -1639,7 +1427,7 @@ export function GroveDetailScreen({
 			(d) => d.worktree.worktreePath === attachMode.worktreePath
 		)?.worktree;
 
-		return (
+		return frame(
 			<Box flexDirection="column" padding={1}>
 				<Box marginBottom={1}>
 					<Text bold color="green">
@@ -1690,200 +1478,86 @@ export function GroveDetailScreen({
 		);
 	}
 
-	return (
-		<Box flexDirection="column" padding={1}>
-			{(uiMode.type === 'actions' || uiMode.type === 'claudeSubmenu') && !isSingleWorktreeMode ? (
-				/* Show Actions Menu (multiple worktrees only) */
-				<Box flexDirection="column">
-					{/* Header */}
-					<Box marginBottom={1}>
-						<Text bold color="green">
-							Select Action
-						</Text>
-					</Box>
+	const selectedDetail = worktreeDetails[selectedIndex];
+	const visibleIndices = worktreeDetails
+		.map((_, i) => i)
+		.filter((i) => showClosed || !worktreeDetails[i].worktree.closed);
+	const { start, end } = scrollWindow(
+		visibleIndices.length,
+		Math.max(0, visibleIndices.indexOf(selectedIndex)),
+		height - PANE_BORDER_ROWS
+	);
+	const windowIndices = visibleIndices.slice(start, end);
 
-					{/* Selected Worktree Info — same panel as the list, with init actions */}
-					{worktreeDetails[selectedIndex] && (
-						<Box marginBottom={1}>
-							<WorktreePanel
-								detail={worktreeDetails[selectedIndex]}
-								isSelected={true}
-								agentSessions={getAgentSessionsForWorktree(worktreeDetails[selectedIndex].worktree)}
-								showInitActions={true}
-								showSessions={false}
-								asanaEnabled={asanaEnabled}
-								onAttachAsana={() => startAttachAsana(worktreeDetails[selectedIndex].worktree.worktreePath)}
-							/>
-						</Box>
-					)}
+	const keyHints = (): KeyHintItem[] => {
+		if (uiMode.type === 'claudeSubmenu') {
+			return [
+				{ keys: '↑↓', label: 'move' },
+				{ keys: '⏎', label: 'select' },
+				{ keys: 'esc', label: 'back' },
+			];
+		}
+		return [
+			{ keys: '↑↓', label: 'move' },
+			{ keys: '⏎', label: listFocused ? 'open' : 'select' },
+			detailFocused && !isSingleWorktreeMode && { keys: '←', label: 'worktrees' },
+			groveKeysActive && { keys: 'a', label: 'add worktree' },
+			groveKeysActive && { keys: 'c', label: 'close grove' },
+			groveKeysActive && hasMerged && { keys: 'C', label: 'close merged' },
+			groveKeysActive && hasClosed && { keys: 'd', label: showClosed ? 'hide closed' : 'show closed' },
+			groveKeysActive && asanaEnabled && { keys: 'r', label: 'task' },
+			{ keys: 'esc', label: 'groves' },
+		];
+	};
 
-					{/* Claude: launch panel + tracked sessions (or active submenu) */}
-					{renderClaudeSection()}
+	const hiddenNote = hasClosed && !showClosed ? ` · ${closedCount} closed hidden` : '';
+	const emptyListText =
+		worktreeDetails.length === 0
+			? 'No worktrees in this grove'
+			: 'No open worktrees. Press d to show closed.';
 
-					{/* Other actions */}
-					{uiMode.type !== 'claudeSubmenu' && (
-						<WorktreeActionList
-							actions={worktreeActions}
-							selectedIndex={selectedActionIndex - claudeRowCount}
-							onSelect={(i) => setSelectedActionIndex(claudeRowCount + i)}
-							onActivate={handleActionActivate}
-						/>
-					)}
-
-					{/* Help text */}
-					<Box marginTop={1}>
-						<Text dimColor>↑↓ Navigate • Enter/Click Select • ESC Cancel</Text>
-					</Box>
-				</Box>
-			) : (
-				/* Show Grove Details */
-				<>
-					{/* Header */}
-					<Box marginBottom={1} flexDirection="column">
-						<Box>
-							<Text bold color="green">
-								🌳 {groveName}
-							</Text>
-							{workspaceName && (
-								<Text bold color="cyan">
-									{' '}
-									→ {workspaceName}
-								</Text>
-							)}
-						</Box>
-						<Text dimColor>{grovePath}</Text>
-					</Box>
-
-					{/* Worktrees/Panels Section */}
-					<Box marginBottom={1}>
-						<Text bold underline>
-							Worktrees ({visibleDetails.length})
-						</Text>
-						{hasClosed && !showClosed && <Text dimColor> ({closedCount} closed hidden)</Text>}
-					</Box>
-
-					{visibleDetails.length === 0 ? (
-						<Box marginLeft={2}>
-							<Text dimColor>
-								{worktreeDetails.length === 0
-									? 'No worktrees in this grove'
-									: 'No open worktrees — press d to show closed'}
-							</Text>
-						</Box>
-					) : (
-						<Box flexDirection="column">
-							{worktreeDetails.map((detail, index) => {
-								const isSelected = index === selectedIndex;
-								const isClosed = detail.worktree.closed === true;
-
-								// Hide closed worktrees unless the user has toggled them on
-								if (isClosed && !showClosed) {
-									return null;
-								}
-
-								const worktreeAgentSessions = getAgentSessionsForWorktree(detail.worktree);
-
-								// Keep forks visually attached to their parent: no gap before a row that is a
-								// descendant (depth > 0). A gap is added before the next top-level worktree.
-								let nextVisibleDepth: number | null = null;
-								for (let k = index + 1; k < worktreeDetails.length; k++) {
-									const next = worktreeDetails[k];
-									if (next.worktree.closed && !showClosed) {
-										continue;
-									}
-									nextVisibleDepth = next.depth;
-									break;
-								}
-								const marginBottom = nextVisibleDepth !== null && nextVisibleDepth > 0 ? 0 : 1;
-
-								return (
-									<Box key={detail.worktree.worktreePath} flexDirection="row" marginBottom={marginBottom}>
-										{/* Fork tree guides linking forked worktrees to their parent */}
-										{detail.depth > 0 && (
-											<TreeGutter guides={detail.ancestorGuides} isLast={detail.isLastChild} />
-										)}
-										<ClickableTile
-											flexGrow={1}
-											onPress={() => handleWorktreePress(index)}
-											onRelease={() => {
-												// A click on the MR link also fires this tile handler (overlapping
-												// bounds, no propagation). Defer a tick so the link handler can mark
-												// itself, then skip activation if a link was just opened.
-												setTimeout(() => {
-													if (wasLinkRecentlyOpened()) {
-														return;
-													}
-													handleWorktreeActivate(index);
-												}, 0);
-											}}
-										>
-											<WorktreePanel
-												detail={detail}
-												isSelected={isSelected}
-												agentSessions={worktreeAgentSessions}
-												showInitActions={isSingleWorktreeMode}
-												showSessions={!isSingleWorktreeMode}
-												asanaEnabled={asanaEnabled}
-												onAttachAsana={() => startAttachAsana(detail.worktree.worktreePath)}
-											/>
-										</ClickableTile>
-									</Box>
-								);
-							})}
-						</Box>
-					)}
-
-					{/* Actions Menu (single worktree shortcut) */}
-					{isSingleWorktreeMode && worktreeDetails.length > 0 && (
-						<>
-							<Box marginBottom={1}>
-								<Text bold underline>
-									Claude
-								</Text>
-							</Box>
-
-							{/* Claude: launch panel + tracked sessions (or active submenu) */}
-							{renderClaudeSection()}
-
-							{uiMode.type !== 'claudeSubmenu' && (
-								<>
-									<Box marginBottom={1}>
-										<Text bold underline>
-											Actions
-										</Text>
-									</Box>
-
-									<WorktreeActionList
-										actions={worktreeActions}
-										selectedIndex={selectedActionIndex - claudeRowCount}
-										onSelect={(i) => setSelectedActionIndex(claudeRowCount + i)}
-										onActivate={handleActionActivate}
-									/>
-								</>
-							)}
-						</>
-					)}
-
-					{/* Help text */}
-					<Box marginTop={1} flexDirection="column">
-						<Text dimColor>
-							↑↓ Navigate • <Text bold>Enter</Text> Select • <Text bold>a</Text> Add Worktree •{' '}
-							<Text bold>c</Text> Close Grove • <Text bold>Shift+C</Text> Close Merged •{' '}
-							{hasClosed && (
-								<>
-									<Text bold>d</Text> {showClosed ? 'Hide' : 'Show'} Closed •{' '}
-								</>
-							)}
-							{asanaEnabled && (
-								<>
-									<Text bold>r</Text> Reference •{' '}
-								</>
-							)}
-							<Text bold>ESC</Text> Back
-						</Text>
-					</Box>
-				</>
-			)}
-		</Box>
+	return renderFrame(
+		<>
+			<Pane
+				title="Worktrees"
+				subtitle={`${visibleIndices.length}${hiddenNote}`}
+				focused={listFocused}
+				width={listWidth}
+			>
+				{visibleIndices.length === 0 ? (
+					<Text dimColor>{emptyListText}</Text>
+				) : (
+					<SelectableRows
+						count={windowIndices.length}
+						onSelect={(row) => handleWorktreePress(windowIndices[row])}
+						onActivate={(row) => handleWorktreeActivate(windowIndices[row])}
+					>
+						{windowIndices.map((index) => {
+							const detail = worktreeDetails[index];
+							return (
+								<WorktreeListRow
+									key={detail.worktree.worktreePath}
+									detail={detail}
+									selected={index === selectedIndex}
+									focused={listFocused}
+									sessions={agentsForWorktree(agentSessions, detail.worktree)}
+								/>
+							);
+						})}
+					</SelectableRows>
+				)}
+			</Pane>
+			<Pane title={selectedDetail?.worktree.name ?? 'Worktree'} focused={detailFocused} flexGrow={1}>
+				{selectedDetail && (
+					<WorktreeInfo
+						detail={selectedDetail}
+						asanaEnabled={asanaEnabled}
+						onAttachAsana={() => startAttachAsana(selectedDetail.worktree.worktreePath)}
+					/>
+				)}
+				{renderDetailBody()}
+			</Pane>
+		</>,
+		keyHints()
 	);
 }

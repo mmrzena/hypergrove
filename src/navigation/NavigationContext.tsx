@@ -73,12 +73,18 @@ export function NavigationProvider({ children, initialScreen = 'home' }: Navigat
 		}
 	}, [history]);
 
-	const goHome = useCallback(() => {
-		const next = unwindHistoryToHome(history);
-		currentRef.current = next.current;
-		setCurrent(next.current);
-		setHistory(next.history);
-	}, [history]);
+	const goHome = useCallback(
+		(params?: Routes['home']) => {
+			const next = unwindHistoryToHome(history);
+			const home = params
+				? ({ screen: 'home', params: { ...next.current.params, ...params } } as NavigationState)
+				: next.current;
+			currentRef.current = home;
+			setCurrent(home);
+			setHistory(next.history);
+		},
+		[history]
+	);
 
 	const canGoBack = history.length > 0;
 

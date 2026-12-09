@@ -6,6 +6,7 @@ import {
 	detectAvailableTerminalIds,
 	getAdapter,
 	getTerminalDisplayName,
+	isInsideHerdr,
 } from '../terminals/index.js';
 
 export interface TerminalResult {
@@ -27,8 +28,15 @@ export function detectAvailableTerminals(): Promise<TerminalId[]> {
 /**
  * Resolve which terminal id to use: the user's `selectedTerminal`, otherwise the
  * first auto-detected terminal. Returns undefined when none is available.
+ *
+ * Inside a Herdr session a Herdr tab wins over `selectedTerminal`: that setting is
+ * global, and the terminal it names would open a window outside the Herdr
+ * workspace Grove runs in.
  */
 export async function resolveTerminalId(settings: Settings): Promise<TerminalId | undefined> {
+	if (isInsideHerdr()) {
+		return 'herdr';
+	}
 	if (settings.selectedTerminal) {
 		return settings.selectedTerminal;
 	}

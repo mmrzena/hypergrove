@@ -178,7 +178,11 @@ Terminal launching (both "Open terminal" and "Open/Attach Claude") is driven by 
 - `adapters.ts` — `ALL_TERMINAL_ADAPTERS`, in preference order. Multi-tab: konsole
   & kitty (session files), gnome-terminal (`--tab`), iTerm2 (AppleScript). Everything
   else (alacritty, ghostty, wezterm, xterm, Terminal.app, Windows Terminal, cmd, …)
-  is best-effort single-window. `custom` is a user-supplied command escape hatch.
+  is best-effort single-window. `herdr` opens a new tab in the Herdr workspace Grove runs in
+  (`herdr tab create` + `herdr pane run`); it is offered only inside a Herdr session
+  (`HERDR_ENV=1`), where it also wins over `selectedTerminal` (`resolveTerminalId` /
+  `resolveSelectedTerminal`), since that setting is global. `custom` is a user-supplied command escape
+  hatch.
 - `registry.ts` — `getAdapter`, `adaptersForPlatform`, `detectAvailableTerminalIds`
   (platform + `commandExists`, or `isAvailable()` override for app-based terminals),
   `getTerminalDisplayName`, and `commandToTerminalId` (legacy-settings migration).
@@ -266,8 +270,15 @@ Grove tracks Claude sessions by merging two sources:
     revived back to `open`.
 - Each session carries a `presence` field — `open` (live in `--json`) or `suspended`
   (retained but not live) — kept separate from `status` (the live activity state:
-  idle/busy/…). Suspended sessions render with a `⏸` icon.
+  idle/busy/…). Suspended sessions render with a `‖` icon (`⏸`/`⚠` are avoided in rows: Ink measures
+  emoji-class glyphs as 2 columns while terminals draw them as 1, which misaligns layouts).
 - Archived sessions are kept in `sessions.json` but **hidden from the UI**.
+- Home has two views, **Groves** and **Sessions** (`Routes.home.view`), switched by clicking the
+  tab bar (`HomeTabs`), `tab`, or clicking the agent summary in the status bar (which unwinds to
+  home via `goHome({ view: 'sessions' })`). The Sessions view (`components/home/SessionsView.tsx`)
+  lists every session by urgency; `→` focuses the detail pane's action list, `⏎` opens it in a terminal via `useAgentSessionLauncher`
+  (background → `claude attach`, interactive → `claude --resume`), `g` jumps to its worktree,
+  `x` terminates, `u` toggles suspended ones.
 
 **Archiving from a grove** (`ClaudeSessionService.archiveSession`) runs
 `claude rm <id>` to drop the session from Claude's agent list, then flags it

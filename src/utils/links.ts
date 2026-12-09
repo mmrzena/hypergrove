@@ -19,26 +19,6 @@ export function hyperlink(text: string, url: string): string {
 }
 
 /**
- * Click-guard shared between link cells and the tiles that contain them.
- *
- * The mouse layer fires every handler whose bounds contain the click (no
- * propagation), so a click on an in-tile link also triggers the tile's own
- * activation. A link marks itself opened here; the tile defers its activation a
- * tick and skips it if a link was just opened.
- */
-let lastLinkOpenAt = 0;
-
-/** Record that an in-app link was just opened (call from a link's click handler). */
-export function markLinkOpened(): void {
-	lastLinkOpenAt = Date.now();
-}
-
-/** Whether an in-app link was opened within the last `withinMs` milliseconds. */
-export function wasLinkRecentlyOpened(withinMs = 250): boolean {
-	return Date.now() - lastLinkOpenAt < withinMs;
-}
-
-/**
  * Open a URL in the user's default browser, detached from the app.
  * Best-effort: failures are swallowed (the OSC 8 link remains as a fallback).
  */

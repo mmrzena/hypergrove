@@ -4,6 +4,8 @@ export default defineConfig({
 	test: {
 		globals: true,
 		environment: 'node',
+		// Terminal detection must not depend on the host session (e.g. running tests inside Herdr).
+		env: { HERDR_ENV: '' },
 		coverage: {
 			provider: 'c8',
 			reporter: ['text', 'json', 'html'],

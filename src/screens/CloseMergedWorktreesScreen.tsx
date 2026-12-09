@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 
 import { Box, Text, useInput } from 'ink';
 
+import { toWorktreeCheckInput } from '../components/safetyChecks.js';
 import { useService } from '../di/index.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { GitServiceToken, GroveServiceToken, GrovesServiceToken } from '../services/tokens.js';
@@ -77,21 +78,12 @@ export function CloseMergedWorktreesScreen({ groveId }: CloseMergedWorktreesScre
 				// Check upstream status for all open worktrees in parallel
 				const checkResults = await Promise.all(
 					openWorktrees.map(async (worktree) => {
-						const [uncommitted, unpushed, upstreamStatus] = await Promise.all([
-							gitService.hasUncommittedChanges(worktree.worktreePath),
-							gitService.hasUnpushedCommits(worktree.worktreePath),
-							gitService.getBranchUpstreamStatus(worktree.worktreePath),
-						]);
-
-						const name = worktree.name;
-
+						const status = await gitService.getWorktreeStatus(worktree.worktreePath);
 						return {
-							name,
+							name: worktree.name,
 							repositoryName: worktree.repositoryName,
 							worktreePath: worktree.worktreePath,
-							hasUncommittedChanges: uncommitted,
-							hasUnpushedCommits: unpushed,
-							upstreamStatus,
+							...toWorktreeCheckInput(status),
 						};
 					})
 				);

@@ -4,11 +4,40 @@ import type {
 	BranchUpstreamStatus,
 	FileChangeStats,
 	GitCommandResult,
+	UpstreamTracking,
 	WorktreeInfo,
+	WorktreeStatus,
 } from './types.js';
 
 // Re-export types for convenience
-export type { BranchUpstreamStatus, GitCommandResult, WorktreeInfo } from './types.js';
+export type {
+	BranchUpstreamStatus,
+	GitCommandResult,
+	UpstreamTracking,
+	WorktreeInfo,
+	WorktreeStatus,
+} from './types.js';
+
+// The untracked-files scan dominates `git status` in large repos (seconds per call); git's
+// untracked cache, stored in the worktree's index, cuts repeat calls by ~10x.
+const STATUS_PORCELAIN_ARGS = ['-c', 'core.untrackedCache=true', 'status', '--porcelain'];
+
+const NO_UPSTREAM: UpstreamTracking = { status: 'none', ahead: 0 };
+
+/**
+ * Parse `git for-each-ref --format=%(upstream)%09%(upstream:track)` output for one branch.
+ */
+export function parseUpstreamTracking(output: string): UpstreamTracking {
+	const [upstream = '', track = ''] = output.trim().split('\t');
+	if (!upstream) {
+		return NO_UPSTREAM;
+	}
+	if (track.includes('gone')) {
+		return { status: 'gone', ahead: 0 };
+	}
+	const ahead = /ahead (\d+)/.exec(track);
+	return { status: 'active', ahead: ahead ? parseInt(ahead[1], 10) : 0 };
+}
 
 /**
  * Git service interface
@@ -38,6 +67,7 @@ export interface IGitService {
 	reset(repoPath: string, ref: string, hard?: boolean): Promise<GitCommandResult>;
 	revParse(repoPath: string, ref: string): Promise<GitCommandResult>;
 	getBranchUpstreamStatus(repoPath: string): Promise<BranchUpstreamStatus>;
+	getWorktreeStatus(repoPath: string): Promise<WorktreeStatus>;
 	getRemoteUrl(repoPath: string, remote?: string): Promise<string | null>;
 	pruneRemote(repoPath: string, remote?: string): Promise<GitCommandResult>;
 }
@@ -255,7 +285,7 @@ export class GitService implements IGitService {
 	 * @param repoPath - Repository root path
 	 */
 	async hasUncommittedChanges(repoPath: string): Promise<boolean> {
-		const result = await this.executeGitCommand(repoPath, ['status', '--porcelain']);
+		const result = await this.executeGitCommand(repoPath, STATUS_PORCELAIN_ARGS);
 
 		if (!result.success) {
 			return false;
@@ -286,14 +316,8 @@ export class GitService implements IGitService {
 	 * @param repoPath - Repository root path
 	 * @returns Object with counts for modified, added, deleted, and untracked files
 	 */
-	async getFileChangeStats(repoPath: string): Promise<{
-		modified: number;
-		added: number;
-		deleted: number;
-		untracked: number;
-		total: number;
-	}> {
-		const result = await this.executeGitCommand(repoPath, ['status', '--porcelain']);
+	async getFileChangeStats(repoPath: string): Promise<FileChangeStats> {
+		const result = await this.executeGitCommand(repoPath, STATUS_PORCELAIN_ARGS);
 
 		if (!result.success || !result.stdout) {
 			return { modified: 0, added: 0, deleted: 0, untracked: 0, total: 0 };
@@ -331,65 +355,31 @@ export class GitService implements IGitService {
 	 * @param repoPath - Repository root path
 	 */
 	async hasUnpushedCommits(repoPath: string): Promise<boolean> {
-		// First, check if the upstream branch is gone (merged and deleted on remote)
-		// If the upstream is gone, the branch was already pushed/merged, so no unpushed commits
-		const upstreamStatus = await this.getBranchUpstreamStatus(repoPath);
-		if (upstreamStatus === 'gone') {
+		return this.hasUnpushedCommitsFor(repoPath, await this.getUpstreamTracking(repoPath));
+	}
+
+	private async hasUnpushedCommitsFor(
+		repoPath: string,
+		tracking: UpstreamTracking
+	): Promise<boolean> {
+		if (tracking.status === 'gone') {
 			return false;
 		}
+		if (tracking.status === 'active') {
+			return tracking.ahead > 0;
+		}
 
-		// Check if the current branch has an upstream
-		const upstreamResult = await this.executeGitCommand(repoPath, [
-			'rev-parse',
-			'--abbrev-ref',
-			'@{upstream}',
+		// No upstream: unpushed if HEAD has commits on no remote-tracking ref
+		// (same answer as an empty `git branch -r --contains HEAD`, without testing every remote branch).
+		const result = await this.executeGitCommand(repoPath, [
+			'rev-list',
+			'-n',
+			'1',
+			'HEAD',
+			'--not',
+			'--remotes',
 		]);
-
-		if (upstreamResult.success && upstreamResult.stdout) {
-			// Branch has upstream - check if there are commits ahead
-			const upstream = upstreamResult.stdout.trim();
-
-			const aheadResult = await this.executeGitCommand(repoPath, [
-				'rev-list',
-				'--count',
-				`${upstream}..HEAD`,
-			]);
-
-			if (!aheadResult.success) {
-				// If there's an error, treat as unpushed
-				return true;
-			}
-
-			const ahead = parseInt(aheadResult.stdout.trim(), 10);
-			return ahead > 0;
-		}
-
-		// No upstream configured - check if current HEAD exists on any remote branch
-		const headResult = await this.executeGitCommand(repoPath, ['rev-parse', 'HEAD']);
-
-		if (!headResult.success) {
-			// Can't determine HEAD, treat as unpushed
-			return true;
-		}
-
-		const currentCommit = headResult.stdout.trim();
-
-		// Check if this commit exists on any remote branch
-		const remoteBranchesResult = await this.executeGitCommand(repoPath, [
-			'branch',
-			'-r',
-			'--contains',
-			currentCommit,
-		]);
-
-		if (!remoteBranchesResult.success) {
-			// Error checking remote branches, treat as unpushed
-			return true;
-		}
-
-		// If the output is empty, no remote branch contains this commit
-		// If the output has content, at least one remote branch has this commit
-		return remoteBranchesResult.stdout.trim().length === 0;
+		return !result.success || result.stdout.length > 0;
 	}
 
 	/**
@@ -493,50 +483,45 @@ export class GitService implements IGitService {
 
 	/**
 	 * Get the upstream status of the current branch
-	 * Uses `git branch -vv` to detect if the upstream is marked as :gone
 	 * @param repoPath - Repository root path
 	 * @returns 'active' if upstream exists, 'gone' if upstream was deleted, 'none' if no upstream
 	 */
 	async getBranchUpstreamStatus(repoPath: string): Promise<BranchUpstreamStatus> {
-		// Get current branch name
-		const currentBranch = await this.getCurrentBranch(repoPath);
-		if (currentBranch === 'unknown' || currentBranch === 'detached') {
-			return 'none';
+		return (await this.getUpstreamTracking(repoPath)).status;
+	}
+
+	/**
+	 * Branch, file changes, unpushed and upstream state in one pass. Prefer this over calling
+	 * the individual methods together, which would each re-resolve the branch and upstream.
+	 */
+	async getWorktreeStatus(repoPath: string): Promise<WorktreeStatus> {
+		const [fileStats, branchState] = await Promise.all([
+			this.getFileChangeStats(repoPath),
+			(async () => {
+				const branch = await this.getCurrentBranch(repoPath);
+				const tracking = await this.getUpstreamTracking(repoPath, branch);
+				const hasUnpushedCommits = await this.hasUnpushedCommitsFor(repoPath, tracking);
+				return { branch, hasUnpushedCommits, upstreamStatus: tracking.status };
+			})(),
+		]);
+		return { fileStats, ...branchState };
+	}
+
+	private async getUpstreamTracking(
+		repoPath: string,
+		currentBranch?: string
+	): Promise<UpstreamTracking> {
+		const branch = currentBranch ?? (await this.getCurrentBranch(repoPath));
+		if (branch === 'unknown' || branch === 'detached') {
+			return NO_UPSTREAM;
 		}
-
-		// Use git branch -vv to get detailed tracking info
-		const result = await this.executeGitCommand(repoPath, ['branch', '-vv']);
-		if (!result.success) {
-			return 'none';
-		}
-
-		// Parse output to find the current branch line
-		// Format: * branch-name  commit [origin/branch: gone] commit message
-		// or:     * branch-name  commit [origin/branch] commit message
-		// or:     * branch-name  commit [origin/branch: ahead 1] commit message
-		const lines = result.stdout.split('\n');
-		for (const line of lines) {
-			// Current branch starts with '* '
-			if (line.startsWith('* ')) {
-				// Check if the line contains tracking info with :gone
-				// The pattern is [remote/branch: gone] or [remote/branch]
-				const goneMatch = line.match(/\[.+: gone\]/);
-				if (goneMatch) {
-					return 'gone';
-				}
-
-				// Check if there's any tracking info at all
-				const trackingMatch = line.match(/\[.+?\]/);
-				if (trackingMatch) {
-					return 'active';
-				}
-
-				// No tracking info found
-				return 'none';
-			}
-		}
-
-		return 'none';
+		// Scoped to one ref: `git branch -vv` computes ahead/behind for every local branch.
+		const result = await this.executeGitCommand(repoPath, [
+			'for-each-ref',
+			'--format=%(upstream)%09%(upstream:track)',
+			`refs/heads/${branch}`,
+		]);
+		return result.success ? parseUpstreamTracking(result.stdout) : NO_UPSTREAM;
 	}
 
 	/**

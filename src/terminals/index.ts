@@ -12,7 +12,7 @@ export type {
 	TerminalSpawnSpec,
 	TerminalTab,
 } from './types.js';
-export { ALL_TERMINAL_ADAPTERS } from './adapters.js';
+export { ALL_TERMINAL_ADAPTERS, isInsideHerdr } from './adapters.js';
 export {
 	adaptersForPlatform,
 	allAdapters,

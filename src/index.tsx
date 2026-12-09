@@ -472,5 +472,5 @@ if (command.cmd === 'help') {
 			: 'home';
 	}
 	// Start the interactive UI
-	render(<App initialScreen={initialScreen} />);
+	render(<App initialScreen={initialScreen} />, { incrementalRendering: true });
 }

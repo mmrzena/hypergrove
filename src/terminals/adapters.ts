@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import type { TerminalId, TerminalSettings } from '../storage/types.js';
-import type { ClaudeLaunchContext, TerminalAdapter } from './types.js';
+import type { ClaudeLaunchContext, TerminalAdapter, TerminalSpawnSpec } from './types.js';
 
 /**
  * Substitute the {path} placeholder used by the plain "open terminal" arg
@@ -114,8 +114,12 @@ const gnomeTerminalAdapter: TerminalAdapter = {
 // ── Multi-tab macOS adapter via AppleScript (iTerm2) ───────────────────────────
 
 /** Escape a string for use inside an AppleScript double-quoted literal. */
-function osa(value: string): string {
+export function osa(value: string): string {
 	return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+export function osascriptSpec(lines: string[]): TerminalSpawnSpec {
+	return { command: 'osascript', args: lines.flatMap((line) => ['-e', line]) };
 }
 
 const iterm2Adapter: TerminalAdapter = {
@@ -149,12 +153,88 @@ const iterm2Adapter: TerminalAdapter = {
 			lines.push(`tell current session of current window to write text "${osa(payload)}"`);
 		});
 		lines.push('end tell');
-		const args: string[] = [];
-		for (const line of lines) {
-			args.push('-e', line);
-		}
-		return { command: 'osascript', args };
+		return osascriptSpec(lines);
 	},
+};
+
+// ── macOS Ghostty via its AppleScript dictionary (Ghostty 1.2+) ─────────────────
+// Each session opens as a tab in the frontmost Ghostty window (a new window only
+// when none exists), so all Grove sessions live in one window.
+
+/** Spawn spec for a new Ghostty tab in `workingDir`, typing `input` if given. */
+function ghosttyTab(workingDir: string, input?: string): TerminalSpawnSpec {
+	const cfg =
+		`{initial working directory:"${osa(workingDir)}"` +
+		(input ? `, initial input:"${osa(input)}" & linefeed}` : '}');
+	const lines = [
+		'tell application "Ghostty"',
+		`set cfg to ${cfg}`,
+		'if (count of windows) > 0 then',
+		'new tab in front window with configuration cfg',
+		'else',
+		'new window with configuration cfg',
+		'end if',
+		'activate',
+		'end tell',
+	];
+	return osascriptSpec(lines);
+}
+
+const ghosttyAdapter: TerminalAdapter = {
+	id: 'ghostty',
+	displayName: 'Ghostty',
+	platforms: ['darwin'],
+	// App-based: detected via the app bundle rather than a PATH command.
+	isAvailable: async () => fs.existsSync('/Applications/Ghostty.app'),
+	multiTab: false,
+	editableTemplate: false,
+	openTerminal: (p) => ghosttyTab(p),
+	launchClaude: (ctx) => ghosttyTab(ctx.workingDir, claudeCommand(ctx)),
+};
+
+// ── Herdr (terminal workspace manager) via its socket CLI ──────────────────────
+// Each session opens as a new tab in the Herdr workspace Grove itself runs in, so
+// it lands next to the Grove tab instead of in a separate terminal window.
+
+/**
+ * Creates the tab, then (when a command is given as $3) runs it in the tab's
+ * root pane. `herdr tab create` cannot take a command, so the pane id is read
+ * from its JSON reply. Without --workspace Herdr would use the focused
+ * workspace, which is not always the one Grove runs in.
+ */
+const HERDR_TAB_SCRIPT = [
+	'herdr="${HERDR_BIN_PATH:-herdr}"',
+	'out=$("$herdr" tab create --cwd "$1" --label "$2" --focus' +
+		' ${HERDR_WORKSPACE_ID:+--workspace "$HERDR_WORKSPACE_ID"}) || exit 1',
+	'[ -n "$3" ] || exit 0',
+	`pane=$(printf '%s' "$out" | sed -n 's/.*"pane_id" *: *"\\([^"]*\\)".*/\\1/p')`,
+	'[ -n "$pane" ] && "$herdr" pane run "$pane" "$3"',
+].join('\n');
+
+/** Whether Grove itself runs inside a Herdr pane (Herdr sets this in every pane). */
+export function isInsideHerdr(): boolean {
+	return process.env.HERDR_ENV === '1';
+}
+
+/** Spawn spec for a new Herdr tab in `workingDir`, running `command` if given. */
+function herdrTab(workingDir: string, command?: string): TerminalSpawnSpec {
+	const label = path.basename(workingDir) || workingDir;
+	return {
+		command: 'bash',
+		// 'grove-herdr' fills $0, so the script sees dir/label/command as $1/$2/$3.
+		args: ['-c', HERDR_TAB_SCRIPT, 'grove-herdr', workingDir, label, command ?? ''],
+	};
+}
+
+const herdrAdapter: TerminalAdapter = {
+	id: 'herdr',
+	displayName: 'Herdr (new tab)',
+	platforms: ['linux', 'darwin'],
+	isAvailable: async () => isInsideHerdr(),
+	multiTab: false,
+	editableTemplate: false,
+	openTerminal: (p) => herdrTab(p),
+	launchClaude: (ctx) => herdrTab(ctx.workingDir, claudeCommand(ctx)),
 };
 
 // ── Single-window adapters (best-effort Claude launch in one window) ───────────
@@ -198,14 +278,6 @@ const simpleAdapters: TerminalAdapter[] = [
 		platforms: ['linux', 'darwin'],
 		openArgs: ['--working-directory', '{path}'],
 		cwdArgs: (d) => ['--working-directory', d],
-	}),
-	simpleAdapter({
-		id: 'ghostty',
-		displayName: 'Ghostty',
-		platforms: ['linux', 'darwin'],
-		openArgs: ['--working-directory={path}'],
-		execArgs: (payload) => ['-e', 'bash', '-c', payload],
-		cwdArgs: (d) => [`--working-directory=${d}`],
 	}),
 	simpleAdapter({
 		id: 'wezterm',
@@ -376,6 +448,9 @@ const customAdapter: TerminalAdapter = {
  * on a platform is used as the auto-detected default.
  */
 export const ALL_TERMINAL_ADAPTERS: TerminalAdapter[] = [
+	// First: inside a Herdr session a Herdr tab beats a separate terminal window.
+	herdrAdapter,
+	ghosttyAdapter,
 	konsoleAdapter,
 	kittyAdapter,
 	gnomeTerminalAdapter,

@@ -5,7 +5,12 @@ import path from 'path';
 
 import type { ISettingsService } from '../storage/SettingsService.js';
 import type { ClaudeTerminalType } from '../storage/types.js';
-import { detectAvailableTerminalIds, getAdapter, isAdapterAvailable } from '../terminals/index.js';
+import {
+	detectAvailableTerminalIds,
+	getAdapter,
+	isAdapterAvailable,
+	isInsideHerdr,
+} from '../terminals/index.js';
 import type { ClaudeLaunchContext } from '../terminals/index.js';
 import { commandExists } from '../utils/commandExists.js';
 import { getDirenvWarning, prefixCommandWithDirenv } from '../utils/direnv.js';
@@ -357,14 +362,18 @@ export class SessionLauncherService implements ISessionLauncherService {
 	}
 
 	/**
-	 * Resolve which terminal to use: the explicit type, the user's selected terminal
-	 * from settings, or the first auto-detected one.
+	 * Resolve which terminal to use: the explicit type, a Herdr tab when Grove runs
+	 * inside Herdr (see `resolveTerminalId`), the user's selected terminal from
+	 * settings, or the first auto-detected one.
 	 */
 	private async resolveSelectedTerminal(
 		terminalType?: ClaudeTerminalType
 	): Promise<ClaudeTerminalType | undefined> {
 		if (terminalType) {
 			return terminalType;
+		}
+		if (isInsideHerdr()) {
+			return 'herdr';
 		}
 		const settings = this.settingsService.readSettings();
 		if (settings.selectedTerminal) {

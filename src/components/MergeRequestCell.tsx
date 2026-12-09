@@ -5,7 +5,8 @@ import { Box, type DOMElement, Text } from 'ink';
 import { useOnRelease } from '@ink-tools/ink-mouse';
 
 import type { MergeRequestStatus, MergeRequestStatusKind } from '../plugins/gitlab/index.js';
-import { hyperlink, markLinkOpened, openUrl } from '../utils/links.js';
+import { openUrl } from '../utils/links.js';
+import { Hyperlink } from './ui/Hyperlink.js';
 
 /**
  * Per-entity merge request cell state.
@@ -48,9 +49,7 @@ const MR_OPEN_STATUSES: ReadonlySet<MergeRequestStatusKind> = new Set([
  * Renders the merge request indicator (e.g. `MR !123 [in review] 2/3`).
  *
  * The MR id is clickable: it is rendered as an OSC 8 hyperlink and also opens
- * in-app on click. Since the containing tile's release handler also fires for
- * the same click, the cell marks the click via {@link markLinkOpened} so the
- * tile can skip its own activation.
+ * in-app on click.
  *
  * Renders nothing until a status is known.
  */
@@ -66,7 +65,6 @@ export function MergeRequestCell({
 
 	useOnRelease(ref, (event) => {
 		if (event.button === 'left' && url) {
-			markLinkOpened();
 			openUrl(url);
 		}
 	});
@@ -106,9 +104,11 @@ export function MergeRequestCell({
 	return (
 		<Box ref={ref} marginLeft={marginLeft}>
 			<Text dimColor>MR </Text>
-			<Text color="cyan" underline>
-				{hyperlink(`!${info.iid}`, info.webUrl)}
-			</Text>
+			<Hyperlink url={info.webUrl}>
+				<Text color="cyan" underline>
+					!{info.iid}
+				</Text>
+			</Hyperlink>
 			<Text color={MR_STATUS_COLOR[info.status]}> [{MR_STATUS_LABEL[info.status]}]</Text>
 			{showApprovals && info.approvalsRequired > 0 && (
 				<Text color={approvalsSatisfied ? 'green' : undefined} dimColor={!approvalsSatisfied}>

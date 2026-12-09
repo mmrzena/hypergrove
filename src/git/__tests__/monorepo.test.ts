@@ -75,6 +75,15 @@ describe('getRepoProjectsSync / detectMonorepoSync', () => {
 		expect(detectMonorepoSync('/repo')).toBe(true);
 	});
 
+	it('recognizes folders marked only by a lockfile or compose file', () => {
+		vol.mkdirSync('/repo/stations/client', { recursive: true });
+		vol.writeFileSync('/repo/stations/package-lock.json', '{}');
+		vol.mkdirSync('/repo/infra', { recursive: true });
+		vol.writeFileSync('/repo/infra/docker-compose.yml', '');
+
+		expect(getRepoProjectsSync('/repo')).toEqual(['infra', 'stations']);
+	});
+
 	it('ignores node_modules, hidden, and build directories', () => {
 		vol.mkdirSync('/repo/node_modules/foo', { recursive: true });
 		vol.writeFileSync('/repo/node_modules/foo/package.json', '{}');

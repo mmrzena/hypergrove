@@ -1,10 +1,11 @@
 import React, { useEffect, useRef } from 'react';
 
-import { Box, type DOMElement, useStdin, useStdout } from 'ink';
+import { Box, type DOMElement, useStdin } from 'ink';
 
 import { MouseProvider, useMouse, useOnRelease } from '@ink-tools/ink-mouse';
 
 import { ServiceProvider, useService } from '../di/index.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { NavigationProvider } from '../navigation/NavigationContext.js';
 import { Router } from '../navigation/Router.js';
 import type { Routes } from '../navigation/types.js';
@@ -28,7 +29,7 @@ function AppContent() {
 	const { current: navState } = useNavigation();
 	const { showNotification } = useUpdateStatus();
 	const { internal_eventEmitter } = useStdin();
-	const { stdout } = useStdout();
+	const { rows } = useTerminalSize();
 	const { isTracking, enable, disable } = useMouse();
 	const { isActive: isTextInputActive } = useTextInputActivity();
 	const workspaceContext = workspaceService.getCurrentContext();
@@ -85,12 +86,13 @@ function AppContent() {
 		}
 	});
 
-	// minHeight forces the root to span the full terminal, not just its content,
-	// so the right-click→back gesture is hit-tested over the empty space below
-	// the content too. (height="100%" resolves to content height on Ink's root.)
+	// minHeight spans the root over (nearly) the full terminal so the
+	// right-click→back gesture is hit-tested below the content too. It stops one
+	// row short: at full height Ink clears and redraws the whole terminal on
+	// every render, which flickers.
 	return (
-		<Box ref={rootRef} flexDirection="column" minHeight={stdout.rows ?? 24}>
-			<StatusBar isProcessing={false} workspaceName={workspaceName} />
+		<Box ref={rootRef} flexDirection="column" minHeight={rows - 1}>
+			<StatusBar workspaceName={workspaceName} />
 			{showUpdateModal ? <UpdateAvailableModal /> : <Router />}
 		</Box>
 	);

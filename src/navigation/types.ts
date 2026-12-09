@@ -1,6 +1,8 @@
 // Navigation route definitions with type-safe params
+export type HomeView = 'groves' | 'sessions';
+
 export type Routes = {
-	home: { selectedGroveId?: string };
+	home: { selectedGroveId?: string; view?: HomeView; selectedSessionId?: string };
 	globalHome: { selectedLocationPath?: string };
 	setupWizard: Record<string, never>;
 	direnvTrust: Record<string, never>;
@@ -57,7 +59,7 @@ export type NavigationContextType = {
 	 * `home` entry and discarding any screens stacked above it. Used after deleting
 	 * the current grove so goBack() never replays its now-stale screens.
 	 */
-	goHome: () => void;
+	goHome: (params?: Routes['home']) => void;
 	canGoBack: boolean;
 	history: NavigationState[];
 };

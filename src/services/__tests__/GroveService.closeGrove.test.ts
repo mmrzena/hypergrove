@@ -1,7 +1,8 @@
+import { spawn } from 'child_process';
 import { Volume } from 'memfs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMockFs } from '../../__tests__/helpers.js';
+import { createFile, createMockFs, fileExists } from '../../__tests__/helpers.js';
 import type { IGroveConfigService } from '../../storage/GroveConfigService.js';
 import type { IGrovesService } from '../../storage/GrovesService.js';
 import type { ISettingsService } from '../../storage/SettingsService.js';
@@ -31,6 +32,19 @@ vi.mock('fs', () => {
 		),
 	};
 });
+
+// Background deletion spawns a detached node process; capture it instead of running it.
+vi.mock('child_process', async (importOriginal) => ({
+	...(await importOriginal<typeof import('child_process')>()),
+	spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
+}));
+
+function backgroundDeletedPaths(): string[] {
+	return vi
+		.mocked(spawn)
+		.mock.calls.filter(([command]) => command === process.execPath)
+		.map(([, args]) => (args as string[])[2]);
+}
 
 function createMockWorktree(overrides: Partial<Worktree> = {}): Worktree {
 	return {
@@ -173,6 +187,7 @@ describe('GroveService.closeGrove', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		vi.clearAllMocks();
 	});
 
 	it('should return error when grove not found', async () => {
@@ -268,5 +283,56 @@ describe('GroveService.closeGrove', () => {
 		expect(result.success).toBe(false);
 		expect(result.message).toBe('Grove closed with some errors');
 		expect(result.errors[0]).toContain('Failed to remove worktree');
+	});
+
+	it('moves the grove folder aside and deletes it in the background', async () => {
+		const worktree = createMockWorktree();
+		createFile(vol, `${worktree.worktreePath}/file.txt`, 'x');
+
+		vi.mocked(mockGrovesService.removeGroveFromIndex).mockReturnValue(createMockGroveRef());
+		vi.mocked(mockGrovesService.readGroveMetadata).mockReturnValue(createMockMetadata([worktree]));
+		vi.mocked(mockGitService.removeWorktree).mockResolvedValue({
+			success: true,
+			stdout: '',
+			stderr: '',
+			exitCode: 0,
+		});
+
+		const result = await service.closeGrove('grove-1');
+
+		expect(result.success).toBe(true);
+		expect(fileExists(vol, '/groves/test-grove')).toBe(false);
+		// The worktree moved with the grove folder, so git only unregisters it.
+		expect(mockGitService.removeWorktree).toHaveBeenCalledWith(
+			worktree.repositoryPath,
+			worktree.worktreePath,
+			true
+		);
+		const deleted = backgroundDeletedPaths();
+		expect(deleted).toHaveLength(1);
+		expect(deleted[0]).toMatch(/^\/groves\/\.test-grove\.deleting-\d+$/);
+		expect(fileExists(vol, `${deleted[0]}/test-repo.worktree/file.txt`)).toBe(true);
+	});
+
+	it('moves a worktree outside the grove folder aside on its own', async () => {
+		const worktree = createMockWorktree({ worktreePath: '/elsewhere/adopted' });
+		createFile(vol, '/elsewhere/adopted/file.txt', 'x');
+		createFile(vol, '/groves/test-grove/grove.json', '{}');
+
+		vi.mocked(mockGrovesService.removeGroveFromIndex).mockReturnValue(createMockGroveRef());
+		vi.mocked(mockGrovesService.readGroveMetadata).mockReturnValue(createMockMetadata([worktree]));
+		vi.mocked(mockGitService.removeWorktree).mockResolvedValue({
+			success: true,
+			stdout: '',
+			stderr: '',
+			exitCode: 0,
+		});
+
+		await service.closeGrove('grove-1');
+
+		expect(fileExists(vol, '/elsewhere/adopted')).toBe(false);
+		const targets = backgroundDeletedPaths();
+		expect(targets).toHaveLength(2);
+		expect(targets.some((p) => /^\/elsewhere\/\.adopted\.deleting-\d+$/.test(p))).toBe(true);
 	});
 });

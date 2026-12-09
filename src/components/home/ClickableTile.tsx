@@ -15,8 +15,6 @@ function isLeftButton(button: string): boolean {
 type ClickableTileProps = {
 	/** Left margin applied to the tile (matches the grid's non-clickable spacing). */
 	marginLeft?: number;
-	/** Flex grow for the wrapper, when the tile should fill its row (e.g. list rows). */
-	flexGrow?: number;
 	/**
 	 * Called on mouse button down over the tile. Mirrors arrow-key navigation:
 	 * it should move the selection to this tile (without committing).
@@ -34,22 +32,15 @@ type ClickableTileProps = {
  * Wraps a grid tile so the mouse drives it in two phases: pressing selects the
  * tile (like arrow navigation) and releasing commits the action (like Enter).
  * Each tile gets its own ref + subscriptions (hooks can't run in a loop, so
- * this lives in a dedicated child component). Shared by the grove and workspace
- * grids.
+ * this lives in a dedicated child component).
  */
-export function ClickableTile({
-	marginLeft,
-	flexGrow,
-	onPress,
-	onRelease,
-	children,
-}: ClickableTileProps) {
+export function ClickableTile({ marginLeft, onPress, onRelease, children }: ClickableTileProps) {
 	const ref = useRef<DOMElement>(null);
 	useOnPress(ref, onPress ? (event) => isLeftButton(event.button) && onPress() : undefined);
 	useOnRelease(ref, onRelease ? (event) => isLeftButton(event.button) && onRelease() : undefined);
 
 	return (
-		<Box ref={ref} marginLeft={marginLeft} flexGrow={flexGrow}>
+		<Box ref={ref} marginLeft={marginLeft}>
 			{children}
 		</Box>
 	);

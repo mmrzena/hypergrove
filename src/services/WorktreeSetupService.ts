@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 
 import type { InitActionsStatus, Worktree } from '../storage/types.js';
+import { stageDeletion } from '../utils/backgroundDelete.js';
 import { getDirenvWarning, wrapSpawnWithDirenv } from '../utils/direnv.js';
 import type { IFileService } from './FileService.js';
 import type { IGitService } from './GitService.js';
@@ -221,6 +222,10 @@ export class WorktreeSetupService implements IWorktreeSetupService {
 	 */
 	async teardownWorktree(worktree: Worktree): Promise<string[]> {
 		const errors: string[] = [];
+		// With the folder moved away, `git worktree remove` only unregisters it instead of
+		// deleting every file itself; the files are then removed in the background.
+		const staged = stageDeletion(worktree.worktreePath);
+		let removed = false;
 		try {
 			const result = await this.gitService.removeWorktree(
 				worktree.repositoryPath,
@@ -228,12 +233,21 @@ export class WorktreeSetupService implements IWorktreeSetupService {
 				true
 			);
 
+			removed = result.success;
 			if (!result.success) {
 				errors.push(`Failed to remove worktree ${worktree.repositoryName}: ${result.stderr}`);
 			}
 		} catch (error) {
 			const errorMsg = error instanceof Error ? error.message : 'Unknown error';
 			errors.push(`Error removing worktree ${worktree.repositoryName}: ${errorMsg}`);
+		}
+		if (removed) {
+			staged?.commit();
+		} else if (staged && !staged.restore()) {
+			// Git refused (e.g. a locked worktree): keep the files rather than delete them.
+			errors.push(
+				`Could not move ${worktree.repositoryName} back to ${worktree.worktreePath}; its files are at ${staged.trashPath}`
+			);
 		}
 		return errors;
 	}

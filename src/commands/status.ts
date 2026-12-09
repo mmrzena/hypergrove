@@ -3,6 +3,7 @@ import path from 'path';
 import { getContainer } from '../di/index.js';
 import { GrovesServiceToken } from '../services/tokens.js';
 import type { GroveMetadata, GroveReference, Worktree } from '../storage/types.js';
+import { formatWorktreeRepo } from '../utils/worktreeLabel.js';
 
 /**
  * Result of grove status command
@@ -53,15 +54,6 @@ function findCurrentWorktree(resolvedCwd: string, metadata: GroveMetadata): Work
 		}
 	}
 	return null;
-}
-
-/**
- * Build the repository identifier, using repo.project notation for monorepo projects
- */
-function formatRepository(worktree: Worktree): string {
-	return worktree.projectPath
-		? `${worktree.repositoryName}.${worktree.projectPath}`
-		: worktree.repositoryName;
 }
 
 /**
@@ -117,7 +109,7 @@ export function groveStatus(): StatusResult {
 			groveName: metadata.name,
 			worktreeId,
 			worktreeName: worktree.name,
-			repository: formatRepository(worktree),
+			repository: formatWorktreeRepo(worktree),
 		};
 	} catch (error) {
 		const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';

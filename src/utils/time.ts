@@ -32,3 +32,20 @@ export function formatTimeAgo(timestamp: string): string {
 		return 'just now';
 	}
 }
+
+export function formatShortAge(timestamp: string, now: Date = new Date()): string {
+	const diffMs = now.getTime() - new Date(timestamp).getTime();
+	if (!Number.isFinite(diffMs)) {
+		return '';
+	}
+	const minutes = Math.floor(diffMs / 60000);
+	const hours = Math.floor(minutes / 60);
+	const days = Math.floor(hours / 24);
+	if (days >= 365) return `${Math.floor(days / 365)}y`;
+	if (days >= 30) return `${Math.floor(days / 30)}mo`;
+	if (days >= 7) return `${Math.floor(days / 7)}w`;
+	if (days > 0) return `${days}d`;
+	if (hours > 0) return `${hours}h`;
+	if (minutes > 0) return `${minutes}m`;
+	return 'now';
+}

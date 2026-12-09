@@ -3,7 +3,11 @@ import React, { useEffect, useState } from 'react';
 import { Box, Text } from 'ink';
 
 import { type SafetyCheckGroup, SafetyConfirmation } from '../components/SafetyConfirmation.js';
-import { buildWorktreeSafetyChecks, worktreeHasIssues } from '../components/safetyChecks.js';
+import {
+	buildWorktreeSafetyChecks,
+	toWorktreeCheckInput,
+	worktreeHasIssues,
+} from '../components/safetyChecks.js';
 import { useService } from '../di/index.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { GitServiceToken, GroveServiceToken, GrovesServiceToken } from '../services/tokens.js';
@@ -60,17 +64,7 @@ export function CloseWorktreeScreen({ groveId, worktreePath }: CloseWorktreeScre
 
 				setWorktreeName(worktree.name);
 
-				const [uncommitted, unpushed, upstreamStatus] = await Promise.all([
-					gitService.hasUncommittedChanges(worktree.worktreePath),
-					gitService.hasUnpushedCommits(worktree.worktreePath),
-					gitService.getBranchUpstreamStatus(worktree.worktreePath),
-				]);
-
-				const input = {
-					hasUncommittedChanges: uncommitted,
-					hasUnpushedCommits: unpushed,
-					upstreamStatus,
-				};
+				const input = toWorktreeCheckInput(await gitService.getWorktreeStatus(worktree.worktreePath));
 
 				setGroup({ title: worktree.repositoryName, checks: buildWorktreeSafetyChecks(input) });
 				setHasIssues(worktreeHasIssues(input));

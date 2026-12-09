@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { ALL_TERMINAL_ADAPTERS } from '../adapters.js';
 import {
@@ -90,6 +90,46 @@ describe('terminal registry', () => {
 			expect(spec.args.filter((a) => a === '--tab')).toHaveLength(2);
 			expect(spec.args.some((a) => a.includes('claude'))).toBe(true);
 			expect(spec.sessionFile).toBeUndefined();
+		});
+	});
+
+	describe('herdr adapter (new tab in the current workspace)', () => {
+		const adapter = getAdapter('herdr')!;
+
+		it('opens a plain tab labelled after the directory', () => {
+			const spec = adapter.openTerminal('/work/my-worktree');
+			expect(spec.command).toBe('bash');
+			expect(spec.args[1]).toContain('tab create --cwd "$1" --label "$2" --focus');
+			expect(spec.args.slice(3)).toEqual(['/work/my-worktree', 'my-worktree', '']);
+		});
+
+		it('runs the Claude command in the new tab', () => {
+			const spec = adapter.launchClaude({
+				workingDir: '/work/my worktree',
+				tabs: [
+					{ title: 'claude', command: 'claude --name "x y"' },
+					{ title: 'cmd', command: 'bash' },
+				],
+				tmpDir: '/tmp',
+				sessionToken: 't',
+			});
+			expect(spec.args[1]).toContain('pane run "$pane" "$3"');
+			expect(spec.args.slice(3)).toEqual(['/work/my worktree', 'my worktree', 'claude --name "x y"']);
+		});
+
+		it('is the preferred adapter', () => {
+			expect(ALL_TERMINAL_ADAPTERS[0]).toBe(adapter);
+		});
+
+		it('is offered only inside a Herdr session', async () => {
+			try {
+				vi.stubEnv('HERDR_ENV', '1');
+				expect(await adapter.isAvailable?.()).toBe(true);
+				vi.stubEnv('HERDR_ENV', undefined);
+				expect(await adapter.isAvailable?.()).toBe(false);
+			} finally {
+				vi.unstubAllEnvs();
+			}
 		});
 	});
 

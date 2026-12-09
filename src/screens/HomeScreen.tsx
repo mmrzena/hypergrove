@@ -1,232 +1,298 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, useInput } from 'ink';
 
 import { useAgentSessions } from '../components/AgentSessionsContext.js';
-import { GroveGrid } from '../components/home/GroveGrid.js';
-import type { MenuOption } from '../components/home/MenuModal.js';
-import { MenuModal } from '../components/home/MenuModal.js';
+import { GroveList, type HomeListItem } from '../components/home/GroveList.js';
+import { GrovePanes } from '../components/home/GrovePanes.js';
+import { GrovePreview } from '../components/home/GrovePreview.js';
+import { HomeTabs, homeBodyHeight } from '../components/home/HomeTabs.js';
+import { useAppMenu } from '../components/home/MenuModal.js';
+import type { SessionEntry } from '../components/home/SessionTiles.js';
+import { SessionsView } from '../components/home/SessionsView.js';
+import { KeyBar, type KeyHintItem } from '../components/ui/KeyBar.js';
+import { PANE_BORDER_ROWS, Pane, homeLayout } from '../components/ui/Pane.js';
+import { cycleIndex } from '../components/ui/SelectableRows.js';
 import { useService } from '../di/index.js';
+import { useScreenSize } from '../hooks/useTerminalSize.js';
+import type { HomeView } from '../navigation/types.js';
 import { useNavigation } from '../navigation/useNavigation.js';
-import { getContextDisplayName } from '../services/WorkspaceService.js';
 import { findAdoptableWorktrees } from '../services/adoptableWorktrees.js';
-import {
-	GitServiceToken,
-	GrovesServiceToken,
-	RepositoryServiceToken,
-	WorkspaceServiceToken,
-} from '../services/tokens.js';
+import { GitServiceToken, GrovesServiceToken, RepositoryServiceToken } from '../services/tokens.js';
+import { agentsForWorktree } from '../utils/claudeAgents.js';
 
 interface HomeScreenProps {
-	/** Grove to pre-select on mount (e.g. when returning from its detail screen). */
 	selectedGroveId?: string;
+	view?: HomeView;
+	selectedSessionId?: string;
+	groveFocus?: { worktreeName?: string; actionIndex?: number };
 }
 
-export function HomeScreen({ selectedGroveId }: HomeScreenProps) {
-	const { navigate, replace, goBack, canGoBack } = useNavigation();
-	const { exit } = useApp();
+const PREVIEW_SETTLE_MS = 150;
 
-	// Get workspace-aware groves service
+function previewTitle(item: HomeListItem | undefined): string {
+	if (item?.kind === 'grove') {
+		return item.grove.name;
+	}
+	return item?.kind === 'adopt' ? 'Adopt worktrees' : 'New grove';
+}
+
+export function HomeScreen({
+	selectedGroveId,
+	view = 'groves',
+	selectedSessionId,
+	groveFocus,
+}: HomeScreenProps) {
+	const inGrove = groveFocus !== undefined;
+	const { navigate, replace, goBack, canGoBack } = useNavigation();
+	const { columns, rows } = useScreenSize();
+
 	const grovesService = useService(GrovesServiceToken);
 	const gitService = useService(GitServiceToken);
 	const repositoryService = useService(RepositoryServiceToken);
-	const groves = grovesService.getAllGroves();
+	const [groves] = useState(() => grovesService.getAllGroves());
+	const groveWorktrees = useMemo(
+		() =>
+			groves.map((grove) => {
+				const worktrees = grovesService.readGroveMetadata(grove.path)?.worktrees ?? [];
+				const openWorktrees = worktrees.filter((w) => !w.closed);
+				return { grove, openWorktrees, closedCount: worktrees.length - openWorktrees.length };
+			}),
+		[groves, grovesService]
+	);
 
-	// The Adopt Worktree tile only shows when the (async) scan finds at least
-	// one linked worktree that no grove tracks yet, so the tile count starts at
-	// one (Create Grove) and grows to two when the scan resolves.
 	const [adoptableCount, setAdoptableCount] = useState(0);
-	const showAdoptTile = adoptableCount > 0;
-	const actionTiles = showAdoptTile ? 2 : 1;
-
-	// Pre-select the requested grove (index is offset by the Create Grove tile;
-	// the adopt tile is never visible yet on mount). Falls back to the create
-	// button when it's missing or none was requested.
-	const [selectedGroveIndex, setSelectedGroveIndex] = useState(() => {
-		if (!selectedGroveId) {
-			return 0;
-		}
-		const index = groves.findIndex((grove) => grove.id === selectedGroveId);
-		return index >= 0 ? index + 1 : 0;
-	});
-
 	useEffect(() => {
 		let cancelled = false;
-
 		void findAdoptableWorktrees(
 			gitService,
 			grovesService,
 			repositoryService.getAllRepositories()
 		).then((found) => {
-			if (cancelled || found.length === 0) {
-				return;
+			if (!cancelled) {
+				setAdoptableCount(found.length);
 			}
-			setAdoptableCount(found.length);
-			// The adopt tile is inserted at index 1, shifting every grove tile by
-			// one; move the selection along so the same tile stays selected.
-			setSelectedGroveIndex((prev) => (prev >= 1 ? prev + 1 : prev));
 		});
-
 		return () => {
 			cancelled = true;
 		};
 	}, [gitService, grovesService, repositoryService]);
-	const [showMenu, setShowMenu] = useState(false);
-	const [selectedMenuIndex, setSelectedMenuIndex] = useState(0);
-	const [columnCount, setColumnCount] = useState(4); // Default to 4, will be updated by GroveGrid
 
-	// Live Claude sessions are polled centrally (see AgentSessionsProvider) and
-	// drive the per-worktree status icons on each grove tile.
 	const { sessions: agentSessions } = useAgentSessions();
 
-	// Get workspace context to display workspace name
-	const workspaceService = useService(WorkspaceServiceToken);
-	const workspaceContext = workspaceService.getCurrentContext();
-	const workspaceName = getContextDisplayName(workspaceContext);
+	const items = useMemo<HomeListItem[]>(
+		() => [
+			...groveWorktrees.map(
+				(entry): HomeListItem => ({
+					kind: 'grove',
+					...entry,
+					sessions: entry.openWorktrees.flatMap((w) => agentsForWorktree(agentSessions, w)),
+				})
+			),
+			{ kind: 'create' },
+			...(adoptableCount > 0 ? [{ kind: 'adopt', count: adoptableCount } as const] : []),
+		],
+		[groveWorktrees, agentSessions, adoptableCount]
+	);
 
-	// Menu options
-	const menuOptions: MenuOption[] = [
-		{ label: 'Background Tasks', action: () => navigate('activity', {}) },
-		{ label: 'Settings', action: () => navigate('settings', {}) },
-		{ label: 'Quit', action: () => exit() },
-	];
+	const [selectedIndex, setSelectedIndex] = useState(() => {
+		const index = selectedGroveId ? groves.findIndex((g) => g.id === selectedGroveId) : -1;
+		return index >= 0 ? index : 0;
+	});
+	useEffect(() => {
+		const index = selectedGroveId ? groves.findIndex((g) => g.id === selectedGroveId) : -1;
+		if (index >= 0) {
+			setSelectedIndex(index);
+		}
+	}, [groves, selectedGroveId]);
+	const clampedIndex = Math.min(selectedIndex, items.length - 1);
+	const [previewIndex, setPreviewIndex] = useState(clampedIndex);
+	useEffect(() => {
+		const timer = setTimeout(() => setPreviewIndex(clampedIndex), PREVIEW_SETTLE_MS);
+		return () => clearTimeout(timer);
+	}, [clampedIndex]);
+	const previewAt = inGrove ? clampedIndex : previewIndex;
+	const previewItem = items[Math.min(previewAt, items.length - 1)];
 
-	// Total items in the grid = action tiles + groves.length
-	const totalItems = actionTiles + groves.length;
+	const menu = useAppMenu();
 
-	// Enter/activate a grid item (shared by Enter key and mouse click).
+	const current = items[clampedIndex];
+	const currentGroveId = current?.kind === 'grove' ? current.grove.id : undefined;
+	const liveSessionCount = agentSessions.filter((s) => s.presence !== 'suspended').length;
+
+	const enterGrove = (groveId: string) => replace('groveDetail', { groveId });
+	const focusGroves = (groveId = currentGroveId) =>
+		replace('home', { selectedGroveId: groveId, view: 'groves' });
+
+	const showView = (next: HomeView) => {
+		replace('home', { selectedGroveId: currentGroveId, view: next, selectedSessionId });
+	};
+
+	const openSessionWorktree = (entry: SessionEntry) => {
+		if (!entry.grove || !entry.worktree) {
+			return;
+		}
+		replace('home', {
+			selectedGroveId: entry.grove.id,
+			view: 'sessions',
+			selectedSessionId: entry.session.sessionId,
+		});
+		navigate('groveDetail', { groveId: entry.grove.id, focusWorktreeName: entry.worktree.name });
+	};
+
 	const activateItem = (index: number) => {
-		if (index === 0) {
-			// First item is the "Create Grove" button
+		const item = items[index];
+		if (!item) {
+			return;
+		}
+		if (item.kind === 'create') {
 			navigate('createGrove', {});
-			return;
-		}
-		if (showAdoptTile && index === 1) {
-			// Second item is the "Adopt Worktree" button
+		} else if (item.kind === 'adopt') {
 			navigate('adoptWorktree', {});
-			return;
+		} else {
+			enterGrove(item.grove.id);
 		}
-		// Navigate to grove detail screen (offset by the action tiles).
-		// Stamp the selection into our own params first so returning via
-		// goBack() re-selects this grove instead of the first tile.
-		const grove = groves[index - actionTiles];
-		if (!grove) {
-			return;
-		}
-		replace('home', { selectedGroveId: grove.id });
-		navigate('groveDetail', { groveId: grove.id });
 	};
 
 	useInput((input, key) => {
-		if (showMenu) {
-			// Menu navigation
-			if (key.upArrow) {
-				setSelectedMenuIndex((prev) => (prev > 0 ? prev - 1 : menuOptions.length - 1));
-			} else if (key.downArrow) {
-				setSelectedMenuIndex((prev) => (prev < menuOptions.length - 1 ? prev + 1 : 0));
-			} else if (key.return) {
-				menuOptions[selectedMenuIndex].action();
-				setShowMenu(false);
-			} else if (key.escape || input === 'm') {
-				setShowMenu(false);
-			}
-		} else {
-			// Main screen navigation (grid always has at least 1 item - the create button)
-			if (key.leftArrow) {
-				setSelectedGroveIndex((prev) => (prev > 0 ? prev - 1 : totalItems - 1));
-			} else if (key.rightArrow) {
-				setSelectedGroveIndex((prev) => (prev < totalItems - 1 ? prev + 1 : 0));
-			} else if (key.upArrow) {
-				setSelectedGroveIndex((prev) => {
-					const newIndex = prev - columnCount;
-					return newIndex >= 0 ? newIndex : prev;
-				});
-			} else if (key.downArrow) {
-				setSelectedGroveIndex((prev) => {
-					const newIndex = prev + columnCount;
-					return newIndex < totalItems ? newIndex : prev;
-				});
-			} else if (key.return) {
-				activateItem(selectedGroveIndex);
-			} else if (input === 'm') {
-				setShowMenu(true);
-				setSelectedMenuIndex(0);
-			} else if (key.escape && canGoBack) {
-				// When opened from the global switcher, Esc returns to it.
-				goBack();
-			}
+		if (menu.handleInput(input, key) || view !== 'groves' || inGrove) {
+			return;
+		}
+
+		if (key.upArrow || input === 'k') {
+			setSelectedIndex(cycleIndex(clampedIndex, -1, items.length));
+		} else if (key.downArrow || input === 'j') {
+			setSelectedIndex(cycleIndex(clampedIndex, 1, items.length));
+		} else if (key.return || key.rightArrow || input === 'l') {
+			activateItem(clampedIndex);
+		} else if (key.tab || input === 's') {
+			showView('sessions');
+		} else if (input === 'n') {
+			navigate('createGrove', {});
+		} else if (input === 'a' && adoptableCount > 0) {
+			navigate('adoptWorktree', {});
+		} else if (input === 'm') {
+			menu.open();
+		} else if (key.escape && canGoBack) {
+			goBack();
 		}
 	});
 
-	return (
-		<Box flexDirection="column" padding={1}>
-			{/* Show Menu Modal */}
-			{showMenu ? (
-				<MenuModal
-					title="Menu"
-					options={menuOptions}
-					selectedIndex={selectedMenuIndex}
-					helpText="Press ESC or 'm' to close"
-				/>
-			) : (
-				/* Show Main Screen */
-				<>
-					{/* Header */}
-					<Box marginBottom={1}>
-						<Text bold color="green">
-							🌳 Grove
-						</Text>
-						{workspaceName && (
-							<Text bold color="cyan">
-								{' '}
-								→ {workspaceName}
-							</Text>
-						)}
-					</Box>
+	if (menu.modal) {
+		return menu.modal;
+	}
 
-					<Box marginBottom={1}>
-						<Text dimColor>AI-powered Git worktree management</Text>
-					</Box>
+	const paneHeight = homeBodyHeight(rows);
+	const layout = homeLayout(columns);
+	const tabs = (
+		<HomeTabs
+			view={view}
+			groveCount={groves.length}
+			sessionCount={liveSessionCount}
+			onChange={showView}
+		/>
+	);
 
-					{/* Session update status */}
-					{/* DISABLED: Session fetching temporarily disabled */}
-					{/* {isUpdatingSessions && (
-						<Box marginBottom={1}>
-							<Text dimColor>Updating Claude sessions...</Text>
-						</Box>
-					)} */}
+	if (view === 'sessions') {
+		return (
+			<SessionsView
+				groveWorktrees={groveWorktrees}
+				tabs={tabs}
+				rows={rows}
+				columns={columns}
+				selectedSessionId={selectedSessionId}
+				onShowGroves={() => showView('groves')}
+				onOpenWorktree={openSessionWorktree}
+				onMenu={menu.open}
+				isActive={!menu.isOpen}
+			/>
+		);
+	}
 
-					{/* Groves Grid */}
-					<Box flexDirection="column" marginTop={1}>
-						<Box marginBottom={1}>
-							<Text bold>Your Groves</Text>
-						</Box>
-
-						<GroveGrid
-							groves={groves}
-							selectedIndex={selectedGroveIndex}
-							agentSessions={agentSessions}
-							adoptableCount={adoptableCount}
-							onColumnsChange={setColumnCount}
-							onSelectItem={setSelectedGroveIndex}
-							onActivateItem={activateItem}
-						/>
-					</Box>
-
-					{/* Help text */}
-					<Box marginTop={1} flexDirection="column">
-						<Text dimColor>
-							↑↓←→ Navigate • Enter/Click Select • <Text bold>m</Text> Menu
-							{canGoBack && (
-								<>
-									{' '}
-									• <Text bold>Esc</Text> Workspaces
-								</>
-							)}
-						</Text>
-					</Box>
-				</>
-			)}
+	const groveHints: KeyHintItem[] = [
+		{ keys: '↑↓', label: 'move' },
+		{ keys: '⏎', label: 'open' },
+		{ keys: 'n', label: 'new grove' },
+		{ keys: 'tab', label: 'sessions' },
+		adoptableCount > 0 && { keys: 'a', label: 'adopt' },
+		{ keys: 'm', label: 'menu' },
+		canGoBack && { keys: 'esc', label: 'workspaces' },
+	];
+	const grovesPane = (
+		<Pane
+			title="Groves"
+			focused={!inGrove}
+			width={layout.list}
+			flexGrow={layout.kind === 'single' ? 1 : 0}
+		>
+			<GroveList
+				items={items}
+				selectedIndex={clampedIndex}
+				height={paneHeight - PANE_BORDER_ROWS}
+				focused={!inGrove}
+				onSelect={(index) => {
+					setSelectedIndex(index);
+					if (inGrove) {
+						const item = items[index];
+						focusGroves(item?.kind === 'grove' ? item.grove.id : undefined);
+					}
+				}}
+				onActivate={(index) => {
+					setSelectedIndex(index);
+					activateItem(index);
+				}}
+			/>
+		</Pane>
+	);
+	const renderFrame = (body: React.ReactNode, hints: KeyHintItem[]) => (
+		<Box flexDirection="column" height={rows}>
+			{tabs}
+			<Box height={paneHeight}>{body}</Box>
+			<KeyBar hints={hints} />
 		</Box>
+	);
+
+	const embeddedGrove = previewItem?.kind === 'grove' ? previewItem.grove : undefined;
+	if (embeddedGrove && (layout.kind === 'miller' || inGrove)) {
+		const restored = embeddedGrove.id === selectedGroveId ? groveFocus : undefined;
+		const leading = layout.kind === 'miller' ? grovesPane : null;
+		return (
+			<GrovePanes
+				key={embeddedGrove.id}
+				groveId={embeddedGrove.id}
+				focusWorktreeName={restored?.worktreeName}
+				focusActionIndex={restored?.actionIndex}
+				active={inGrove && !menu.isOpen}
+				height={paneHeight}
+				listWidth={layout.worktrees}
+				onExit={() => focusGroves(embeddedGrove.id)}
+				onFocus={() => {
+					if (!inGrove) {
+						enterGrove(embeddedGrove.id);
+					}
+				}}
+				renderFrame={(panes, hints) =>
+					renderFrame(
+						<>
+							{leading}
+							{panes}
+						</>,
+						inGrove ? hints : groveHints
+					)
+				}
+			/>
+		);
+	}
+
+	return renderFrame(
+		<>
+			{grovesPane}
+			{layout.kind === 'split' && (
+				<Pane title={previewTitle(previewItem)} flexGrow={1}>
+					<GrovePreview item={previewItem} />
+				</Pane>
+			)}
+		</>,
+		groveHints
 	);
 }

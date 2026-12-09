@@ -15,7 +15,6 @@ import { CreateGroveScreen } from '../screens/CreateGroveScreen.js';
 import { DirenvTrustScreen } from '../screens/DirenvTrustScreen.js';
 import { GitLabSettingsScreen } from '../screens/GitLabSettingsScreen.js';
 import { GroveConfigEditorScreen } from '../screens/GroveConfigEditorScreen.js';
-import { GroveDetailScreen } from '../screens/GroveDetailScreen.js';
 import { HomeScreen } from '../screens/HomeScreen.js';
 import { IDESettingsScreen } from '../screens/IDESettingsScreen.js';
 import { InterfaceSettingsScreen } from '../screens/InterfaceSettingsScreen.js';
@@ -44,7 +43,13 @@ export function Router() {
 
 	switch (current.screen) {
 		case 'home':
-			return <HomeScreen selectedGroveId={current.params.selectedGroveId} />;
+			return (
+				<HomeScreen
+					selectedGroveId={current.params.selectedGroveId}
+					view={current.params.view}
+					selectedSessionId={current.params.selectedSessionId}
+				/>
+			);
 		case 'globalHome':
 			return <WorkspaceSwitcherScreen selectedLocationPath={current.params.selectedLocationPath} />;
 		case 'setupWizard':
@@ -59,10 +64,12 @@ export function Router() {
 			return <CreateGroveScreen />;
 		case 'groveDetail':
 			return (
-				<GroveDetailScreen
-					groveId={current.params.groveId}
-					focusWorktreeName={current.params.focusWorktreeName}
-					focusActionIndex={current.params.focusActionIndex}
+				<HomeScreen
+					selectedGroveId={current.params.groveId}
+					groveFocus={{
+						worktreeName: current.params.focusWorktreeName,
+						actionIndex: current.params.focusActionIndex,
+					}}
 				/>
 			);
 		case 'closeGrove':

@@ -1,8 +1,9 @@
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { Settings } from '../../storage/types.js';
 import { clearCommandExistsCache } from '../../utils/commandExists.js';
-import { detectAvailableTerminals } from '../TerminalService.js';
+import { detectAvailableTerminals, resolveTerminalId } from '../TerminalService.js';
 
 // Controlled platform value and set of "installed" commands per test.
 let mockPlatform: NodeJS.Platform = 'linux';
@@ -74,5 +75,35 @@ describe('TerminalService.detectAvailableTerminals', () => {
 		const result = await detectAvailableTerminals();
 
 		expect(result).toEqual(['cmd']);
+	});
+});
+
+describe('TerminalService.resolveTerminalId', () => {
+	beforeEach(() => {
+		mockPlatform = 'linux';
+		installedCommands = new Set(['kitty']);
+		clearCommandExistsCache();
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
+		clearCommandExistsCache();
+	});
+
+	it('returns the selected terminal', async () => {
+		await expect(resolveTerminalId({ selectedTerminal: 'konsole' } as Settings)).resolves.toBe(
+			'konsole'
+		);
+	});
+
+	it('falls back to the first detected terminal', async () => {
+		await expect(resolveTerminalId({} as Settings)).resolves.toBe('kitty');
+	});
+
+	it('prefers a Herdr tab over the selected terminal inside Herdr', async () => {
+		vi.stubEnv('HERDR_ENV', '1');
+		await expect(resolveTerminalId({ selectedTerminal: 'ghostty' } as Settings)).resolves.toBe(
+			'herdr'
+		);
 	});
 });

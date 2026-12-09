@@ -1,13 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 import { Box, Text, useApp, useInput } from 'ink';
 
 import path from 'path';
 
-import type { MenuOption } from '../components/home/MenuModal.js';
-import { MenuModal } from '../components/home/MenuModal.js';
-import { WorkspaceGrid } from '../components/home/WorkspaceGrid.js';
+import { AgentSessionRow, agentStatusRank } from '../components/AgentSessionIndicator.js';
+import { useAgentSessions } from '../components/AgentSessionsContext.js';
+import { StatusListRow } from '../components/home/GroveList.js';
+import { useAppMenu } from '../components/home/MenuModal.js';
+import { KEYBAR_ROWS, KeyBar } from '../components/ui/KeyBar.js';
+import { PANE_BORDER_ROWS, Pane, PaneSection, splitListWidth } from '../components/ui/Pane.js';
+import { SelectableRows, cycleIndex, scrollWindow } from '../components/ui/SelectableRows.js';
 import { useService } from '../di/index.js';
+import { useScreenSize } from '../hooks/useTerminalSize.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import {
 	SessionsServiceToken,
@@ -16,6 +21,10 @@ import {
 } from '../services/tokens.js';
 import { readGrovesIndexAt } from '../storage/index.js';
 import type { WorkspaceContext } from '../storage/types.js';
+import { type ClaudeAgentInfo, isWithinDirectory } from '../utils/claudeAgents.js';
+import { pluralize } from '../utils/plural.js';
+
+const PREVIEW_HEADER_ROWS = 4;
 
 const WORKSPACE_GROVE_FOLDER = '.grove';
 
@@ -30,7 +39,7 @@ interface SwitcherLocation {
  * Global "home" shown when Grove is launched outside any workspace and outside a
  * git repository. It does NOT allow creating groves; instead it lists every
  * known workspace and repo (with a grove count) so the user can switch into one.
- * Selecting a tile switches the active context to that location and opens its
+ * Selecting a location switches the active context to that location and opens its
  * normal home screen (where creation is available).
  */
 interface WorkspaceSwitcherScreenProps {
@@ -44,12 +53,14 @@ export function WorkspaceSwitcherScreen({ selectedLocationPath }: WorkspaceSwitc
 	const workspaceService = useService(WorkspaceServiceToken);
 	const settingsService = useService(SettingsServiceToken);
 	const sessionsService = useService(SessionsServiceToken);
+	const { sessions } = useAgentSessions();
+	const { columns, rows } = useScreenSize();
 
 	// Build the list of switchable locations once. A location is skipped when it
 	// has no grove data (missing folder or zero groves) — this silently handles
 	// repos/workspaces that were deleted or never produced a grove. Order is
 	// stable (workspaces then repos, as stored); we intentionally do NOT reorder
-	// by recent use so tiles stay in a predictable place.
+	// by recent use so locations stay in a predictable place.
 	const [locations] = useState<SwitcherLocation[]>(() => {
 		const result: SwitcherLocation[] = [];
 
@@ -68,7 +79,7 @@ export function WorkspaceSwitcherScreen({ selectedLocationPath }: WorkspaceSwitc
 		return result;
 	});
 
-	// Pre-select the requested location; fall back to the first tile when it's
+	// Pre-select the requested location; fall back to the first location when it's
 	// missing or none was requested.
 	const [selectedIndex, setSelectedIndex] = useState(() => {
 		if (!selectedLocationPath) {
@@ -77,9 +88,7 @@ export function WorkspaceSwitcherScreen({ selectedLocationPath }: WorkspaceSwitc
 		const index = locations.findIndex((location) => location.path === selectedLocationPath);
 		return index >= 0 ? index : 0;
 	});
-	const [columnCount, setColumnCount] = useState(4);
-	const [showMenu, setShowMenu] = useState(false);
-	const [selectedMenuIndex, setSelectedMenuIndex] = useState(0);
+	const menu = useAppMenu();
 
 	const applyContext = (context: WorkspaceContext) => {
 		workspaceService.setCurrentContext(context);
@@ -94,7 +103,7 @@ export function WorkspaceSwitcherScreen({ selectedLocationPath }: WorkspaceSwitc
 	}, []);
 
 	const openLocation = (location: SwitcherLocation) => {
-		// Build the target context from the tile type (no git/workspace re-detection,
+		// Build the target context from the location type (no git/workspace re-detection,
 		// which could fail and silently fall back to global), then open the normal
 		// home screen for it.
 		const context =
@@ -103,123 +112,137 @@ export function WorkspaceSwitcherScreen({ selectedLocationPath }: WorkspaceSwitc
 				: workspaceService.resolveContext(location.path);
 		applyContext(context);
 		// Stamp the selection into our own params first so returning via goBack()
-		// re-selects this location instead of the first tile.
+		// re-selects this location instead of the first one.
 		replace('globalHome', { selectedLocationPath: location.path });
 		navigate('home', {});
 	};
 
-	const menuOptions: MenuOption[] = [
-		{ label: 'Background Tasks', action: () => navigate('activity', {}) },
-		{ label: 'Settings', action: () => navigate('settings', {}) },
-		{ label: 'Quit', action: () => exit() },
-	];
-
 	useInput((input, key) => {
-		if (showMenu) {
-			if (key.upArrow) {
-				setSelectedMenuIndex((prev) => (prev > 0 ? prev - 1 : menuOptions.length - 1));
-			} else if (key.downArrow) {
-				setSelectedMenuIndex((prev) => (prev < menuOptions.length - 1 ? prev + 1 : 0));
-			} else if (key.return) {
-				menuOptions[selectedMenuIndex].action();
-				setShowMenu(false);
-			} else if (key.escape || input === 'm') {
-				setShowMenu(false);
-			}
+		if (menu.handleInput(input, key)) {
 			return;
 		}
 
 		if (input === 'm') {
-			setShowMenu(true);
-			setSelectedMenuIndex(0);
+			menu.open();
 		} else if (input === 'q') {
 			exit();
 		} else if (locations.length > 0) {
-			if (key.leftArrow) {
-				setSelectedIndex((prev) => (prev > 0 ? prev - 1 : locations.length - 1));
-			} else if (key.rightArrow) {
-				setSelectedIndex((prev) => (prev < locations.length - 1 ? prev + 1 : 0));
-			} else if (key.upArrow) {
-				setSelectedIndex((prev) => {
-					const next = prev - columnCount;
-					return next >= 0 ? next : prev;
-				});
-			} else if (key.downArrow) {
-				setSelectedIndex((prev) => {
-					const next = prev + columnCount;
-					return next < locations.length ? next : prev;
-				});
-			} else if (key.return) {
+			if (key.upArrow || input === 'k') {
+				setSelectedIndex((prev) => cycleIndex(prev, -1, locations.length));
+			} else if (key.downArrow || input === 'j') {
+				setSelectedIndex((prev) => cycleIndex(prev, 1, locations.length));
+			} else if (key.return || key.rightArrow || input === 'l') {
 				openLocation(locations[selectedIndex]);
 			}
 		}
 	});
 
-	if (showMenu) {
+	const sessionsByPath = useMemo(
+		() =>
+			new Map(
+				locations.map((location): [string, ClaudeAgentInfo[]] => [
+					location.path,
+					sessions.filter((s) => s.cwd && isWithinDirectory(s.cwd, location.path)),
+				])
+			),
+		[locations, sessions]
+	);
+
+	if (menu.modal) {
+		return menu.modal;
+	}
+
+	if (locations.length === 0) {
 		return (
-			<Box flexDirection="column" padding={1}>
-				<MenuModal
-					title="Menu"
-					options={menuOptions}
-					selectedIndex={selectedMenuIndex}
-					helpText="Press ESC or 'm' to close"
-				/>
+			<Box flexDirection="column" paddingX={1} paddingTop={1}>
+				<Text dimColor>No groves found in any workspace or repository yet.</Text>
+				<Box marginTop={1} flexDirection="column">
+					<Text dimColor>To get started:</Text>
+					<Text dimColor>
+						• <Text color="cyan">cd</Text> into a git repository and run <Text color="cyan">grove</Text>
+					</Text>
+					<Text dimColor>
+						• or run <Text color="cyan">grove workspace init</Text> to create a workspace
+					</Text>
+				</Box>
 			</Box>
 		);
 	}
 
-	return (
-		<Box flexDirection="column" padding={1}>
-			<Box marginBottom={1}>
-				<Text bold color="green">
-					🌳 Grove
-				</Text>
-				<Text dimColor> — all workspaces &amp; repos</Text>
-			</Box>
+	const paneHeight = rows - KEYBAR_ROWS;
+	const listWidth = splitListWidth(columns);
+	const split = listWidth !== undefined;
+	const { start, end } = scrollWindow(
+		locations.length,
+		selectedIndex,
+		paneHeight - PANE_BORDER_ROWS
+	);
+	const selected = locations[selectedIndex];
+	const selectedSessions = selected
+		? (sessionsByPath.get(selected.path) ?? [])
+				.filter((session) => session.presence !== 'suspended')
+				.sort((a, b) => agentStatusRank(a.status) - agentStatusRank(b.status))
+		: [];
 
-			{locations.length === 0 ? (
-				<Box flexDirection="column" marginTop={1}>
-					<Text dimColor>No groves found in any workspace or repository yet.</Text>
-					<Box marginTop={1} flexDirection="column">
-						<Text dimColor>To get started:</Text>
-						<Text dimColor>
-							• <Text color="cyan">cd</Text> into a git repository and run <Text color="cyan">grove</Text>
-						</Text>
-						<Text dimColor>
-							• or run <Text color="cyan">grove workspace init</Text> to create a workspace
-						</Text>
-					</Box>
-				</Box>
-			) : (
-				<Box flexDirection="column" marginTop={1}>
-					<Box marginBottom={1}>
-						<Text dimColor>Select a workspace or repo to open:</Text>
-					</Box>
-					<WorkspaceGrid
-						items={locations.map((location) => ({
-							name: location.name,
-							kind: location.type,
-							path: location.path,
-							groveCount: location.groveCount,
-						}))}
-						selectedIndex={selectedIndex}
-						onColumnsChange={setColumnCount}
-						onSelectItem={setSelectedIndex}
-						onActivateItem={(index) => {
+	return (
+		<Box flexDirection="column" height={rows}>
+			<Box height={paneHeight}>
+				<Pane title="Workspaces & repos" focused width={listWidth} flexGrow={split ? 0 : 1}>
+					<SelectableRows
+						count={end - start}
+						offset={start}
+						onSelect={setSelectedIndex}
+						onActivate={(index) => {
 							const location = locations[index];
 							if (location) {
 								openLocation(location);
 							}
 						}}
-					/>
-				</Box>
-			)}
-
-			<Box marginTop={1} flexDirection="column">
-				<Text dimColor>
-					↑↓←→ Navigate • Enter/Click Open • <Text bold>m</Text> Menu • <Text bold>q</Text> Quit
-				</Text>
+					>
+						{locations.slice(start, end).map((location, i) => {
+							return (
+								<StatusListRow
+									key={location.path}
+									selected={start + i === selectedIndex}
+									sessions={sessionsByPath.get(location.path) ?? []}
+									name={location.name}
+									meta={pluralize(location.groveCount, 'grove')}
+								/>
+							);
+						})}
+					</SelectableRows>
+				</Pane>
+				{split && selected && (
+					<Pane title={selected.name} flexGrow={1}>
+						<Text dimColor wrap="truncate-start">
+							{selected.path}
+						</Text>
+						<Text>
+							{selected.type === 'workspace' ? 'Workspace' : 'Repository'}
+							<Text dimColor> · </Text>
+							<Text color="green">{pluralize(selected.groveCount, 'grove')}</Text>
+						</Text>
+						<PaneSection label="Sessions" />
+						{selectedSessions.length === 0 ? (
+							<Text dimColor>No Claude sessions running here.</Text>
+						) : (
+							selectedSessions
+								.slice(0, Math.max(1, paneHeight - PANE_BORDER_ROWS - PREVIEW_HEADER_ROWS))
+								.map((session) => (
+									<AgentSessionRow key={session.sessionId ?? session.name} session={session} />
+								))
+						)}
+					</Pane>
+				)}
 			</Box>
+			<KeyBar
+				hints={[
+					{ keys: '↑↓', label: 'move' },
+					{ keys: '⏎', label: 'open' },
+					{ keys: 'm', label: 'menu' },
+					{ keys: 'q', label: 'quit' },
+				]}
+			/>
 		</Box>
 	);
 }

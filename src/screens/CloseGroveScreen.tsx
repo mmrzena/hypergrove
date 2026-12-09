@@ -3,7 +3,11 @@ import React, { useEffect, useState } from 'react';
 import { Box, Text } from 'ink';
 
 import { type SafetyCheckGroup, SafetyConfirmation } from '../components/SafetyConfirmation.js';
-import { buildWorktreeSafetyChecks, worktreeHasIssues } from '../components/safetyChecks.js';
+import {
+	buildWorktreeSafetyChecks,
+	toWorktreeCheckInput,
+	worktreeHasIssues,
+} from '../components/safetyChecks.js';
 import { useService } from '../di/index.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { GitServiceToken, GroveServiceToken, GrovesServiceToken } from '../services/tokens.js';
@@ -43,35 +47,17 @@ export function CloseGroveScreen({ groveId }: CloseGroveScreenProps) {
 					return;
 				}
 
-				const checkGroups: SafetyCheckGroup[] = [];
-				let foundIssues = false;
-
-				for (const worktree of metadata.worktrees) {
-					// Skip checks for already-closed worktrees
-					if (worktree.closed) {
-						continue;
-					}
-
-					const [uncommitted, unpushed, upstreamStatus] = await Promise.all([
-						gitService.hasUncommittedChanges(worktree.worktreePath),
-						gitService.hasUnpushedCommits(worktree.worktreePath),
-						gitService.getBranchUpstreamStatus(worktree.worktreePath),
-					]);
-
-					const input = {
-						hasUncommittedChanges: uncommitted,
-						hasUnpushedCommits: unpushed,
-						upstreamStatus,
-					};
-
-					if (worktreeHasIssues(input)) {
-						foundIssues = true;
-					}
-
-					const displayName = worktree.name;
-
-					checkGroups.push({ title: displayName, checks: buildWorktreeSafetyChecks(input) });
-				}
+				const openWorktrees = metadata.worktrees.filter((w) => !w.closed);
+				const inputs = await Promise.all(
+					openWorktrees.map(async (worktree) =>
+						toWorktreeCheckInput(await gitService.getWorktreeStatus(worktree.worktreePath))
+					)
+				);
+				const checkGroups: SafetyCheckGroup[] = openWorktrees.map((worktree, i) => ({
+					title: worktree.name,
+					checks: buildWorktreeSafetyChecks(inputs[i]),
+				}));
+				const foundIssues = inputs.some(worktreeHasIssues);
 
 				setGroups(checkGroups);
 				setHasIssues(foundIssues);
