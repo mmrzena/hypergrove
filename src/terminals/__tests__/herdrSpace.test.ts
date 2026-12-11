@@ -93,6 +93,50 @@ describe('herdrSpace', () => {
 			expect(findWorktreeSpace(WT, exec)).toBeNull();
 		});
 
+		it('finds a space named after the grove by the id saved in grove.json', () => {
+			vol.fromJSON({
+				'/groves/g1/grove.json': JSON.stringify({
+					worktrees: [{ worktreePath: WT, herdrWorkspaceId: 'w5' }],
+				}),
+			});
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'w5', label: 'My grove' }],
+				[{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT }]
+			);
+			expect(findWorktreeSpace(`${WT}/apps/web`, exec)).toBe('w5');
+		});
+
+		it('ignores a renamed space without a saved id', () => {
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'w5', label: 'My grove' }],
+				[{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT }]
+			);
+			expect(findWorktreeSpace(WT, exec)).toBeNull();
+		});
+
+		it('ignores the main space when Grove runs in another space', () => {
+			vi.stubEnv('HERDR_WORKSPACE_ID', 'wOther');
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'wMain', label: 'monorepo' }],
+				[{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT }]
+			);
+			expect(findWorktreeSpace(WT, exec)).toBeNull();
+		});
+
+		it('prefers the folder-labelled space to another space with a tab in the worktree', () => {
+			const { exec } = fakeHerdr(
+				[
+					{ workspace_id: 'w4', label: 'other' },
+					{ workspace_id: 'w5', label: 'monorepo-33fa9' },
+				],
+				[
+					{ pane_id: 'w4:p1', workspace_id: 'w4', cwd: WT },
+					{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT },
+				]
+			);
+			expect(findWorktreeSpace(WT, exec)).toBe('w5');
+		});
+
 		it('ignores the main space even when it holds a tab in the worktree', () => {
 			const { exec } = fakeHerdr(
 				[{ workspace_id: 'wMain', label: 'monorepo' }],
@@ -128,6 +172,16 @@ describe('herdrSpace', () => {
 			expect(calls).toHaveLength(2);
 		});
 
+		it('keeps a saved space the user renamed', () => {
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'w5', label: 'SOTI' }],
+				[{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT }]
+			);
+			expect(findOwnedWorktreeSpaces([{ worktreePath: WT, herdrWorkspaceId: 'w5' }], exec)).toEqual([
+				'w5',
+			]);
+		});
+
 		it('works from outside Herdr, e.g. the CLI in a plain shell', () => {
 			vi.stubEnv('HERDR_ENV', '');
 			const { exec } = fakeHerdr(
@@ -152,18 +206,46 @@ describe('herdrSpace', () => {
 				[{ workspace_id: 'w5', label: 'monorepo-33fa9' }],
 				[{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT }]
 			);
-			expect(openWorktreeSpace(WT, WT, 'grove', exec)).toEqual({
+			expect(
+				openWorktreeSpace({ worktreePath: WT }, { cwd: WT, command: 'grove', label: 'My grove' }, exec)
+			).toEqual({
 				success: true,
 				workspaceId: 'w5',
 				created: false,
 			});
 			expect(calls).toContainEqual(['workspace', 'focus', 'w5']);
-			expect(calls.some((c) => c[1] === 'create')).toBe(false);
+			expect(calls.some((c) => c[1] === 'create' || c[1] === 'rename')).toBe(false);
+		});
+
+		it('focuses the saved space, even when it is the space Grove runs in', () => {
+			const { exec, calls } = fakeHerdr(
+				[
+					{ workspace_id: 'w4', label: 'other' },
+					{ workspace_id: 'wMain', label: 'My grove' },
+				],
+				[
+					{ pane_id: 'w4:p1', workspace_id: 'w4', cwd: WT },
+					{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: WT },
+				]
+			);
+			const result = openWorktreeSpace(
+				{ worktreePath: WT, herdrWorkspaceId: 'wMain' },
+				{ cwd: WT, command: 'grove', label: 'My grove' },
+				exec
+			);
+			expect(result).toEqual({ success: true, workspaceId: 'wMain', created: false });
+			expect(calls).toContainEqual(['workspace', 'focus', 'wMain']);
 		});
 
 		it('creates a space, names its tab and runs the command', () => {
 			const { exec, calls } = fakeHerdr([], []);
-			expect(openWorktreeSpace(WT, `${WT}/apps/web`, 'grove focus g1', exec)).toEqual({
+			expect(
+				openWorktreeSpace(
+					{ worktreePath: WT },
+					{ cwd: `${WT}/apps/web`, command: 'grove focus g1', label: 'My grove' },
+					exec
+				)
+			).toEqual({
 				success: true,
 				workspaceId: 'wN',
 				created: true,
@@ -174,7 +256,7 @@ describe('herdrSpace', () => {
 				'--cwd',
 				`${WT}/apps/web`,
 				'--label',
-				'monorepo-33fa9',
+				'My grove',
 				'--focus',
 			]);
 			expect(calls).toContainEqual(['tab', 'rename', 'wN:t1', 'grove']);
@@ -183,7 +265,27 @@ describe('herdrSpace', () => {
 
 		it('fails outside Herdr', () => {
 			vi.stubEnv('HERDR_ENV', '');
-			expect(openWorktreeSpace(WT, WT, 'grove', fakeHerdr([], []).exec).success).toBe(false);
+			expect(
+				openWorktreeSpace(
+					{ worktreePath: WT },
+					{ cwd: WT, command: 'grove', label: 'g' },
+					fakeHerdr([], []).exec
+				).success
+			).toBe(false);
+		});
+
+		it('labels the space with the folder name when the grove name is empty', () => {
+			const { exec, calls } = fakeHerdr([], []);
+			openWorktreeSpace({ worktreePath: WT }, { cwd: WT, command: 'grove', label: ' ' }, exec);
+			expect(calls).toContainEqual([
+				'workspace',
+				'create',
+				'--cwd',
+				WT,
+				'--label',
+				'monorepo-33fa9',
+				'--focus',
+			]);
 		});
 	});
 
@@ -203,15 +305,38 @@ describe('herdrSpace', () => {
 				[{ workspace_id: 'w5', label: 'monorepo-33fa9' }],
 				[{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT }]
 			);
-			const spaces = await listWorktreeSpaces([WT, '/groves/g1/other'], async (args) => exec(args));
+			const spaces = await listWorktreeSpaces(
+				[{ worktreePath: WT }, { worktreePath: '/groves/g1/other' }],
+				async (args) => exec(args)
+			);
 			expect([...spaces]).toEqual([[WT, 'w5']]);
 			expect(calls).toHaveLength(2);
+		});
+
+		it('prefers the saved space to a folder-labelled one', async () => {
+			const { exec } = fakeHerdr(
+				[
+					{ workspace_id: 'w5', label: 'monorepo-33fa9' },
+					{ workspace_id: 'w6', label: 'My grove' },
+				],
+				[
+					{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT },
+					{ pane_id: 'w6:p1', workspace_id: 'w6', cwd: WT },
+				]
+			);
+			const spaces = await listWorktreeSpaces(
+				[{ worktreePath: WT, herdrWorkspaceId: 'w6' }],
+				async (args) => exec(args)
+			);
+			expect([...spaces]).toEqual([[WT, 'w6']]);
 		});
 
 		it('does nothing outside Herdr', async () => {
 			vi.stubEnv('HERDR_ENV', '');
 			const { exec, calls } = fakeHerdr([], []);
-			expect((await listWorktreeSpaces([WT], async (args) => exec(args))).size).toBe(0);
+			expect((await listWorktreeSpaces([{ worktreePath: WT }], async (args) => exec(args))).size).toBe(
+				0
+			);
 			expect(calls).toEqual([]);
 		});
 	});

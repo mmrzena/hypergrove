@@ -565,7 +565,7 @@ export function GrovePanes({
 	const isSingleWorktreeMode = worktreeDetails.length === 1;
 	const sessionTitles = useSessionTitles(agentSessions);
 	const worktreeSpaces = useWorktreeSpaces(
-		worktreeDetails.filter((d) => !d.worktree.closed).map((d) => d.worktree.worktreePath)
+		worktreeDetails.filter((d) => !d.worktree.closed).map((d) => d.worktree)
 	);
 	const spaceOf = (worktree: Worktree): SpaceState | undefined => {
 		const id = worktreeSpaces.get(worktree.worktreePath);
@@ -961,11 +961,11 @@ export function GrovePanes({
 
 	const handleOpenHerdrSpace = () => {
 		const worktree = worktreeDetails[selectedIndex].worktree;
-		const result = openWorktreeSpace(
-			worktree.worktreePath,
-			getWorktreePath(worktree),
-			groveFocusCommand(groveId, worktree.worktreePath)
-		);
+		const result = openWorktreeSpace(worktree, {
+			cwd: getWorktreePath(worktree),
+			command: groveFocusCommand(groveId, worktree.worktreePath),
+			label: groveName,
+		});
 		returnToDetail();
 		if (!result.success) {
 			setError(result.message);

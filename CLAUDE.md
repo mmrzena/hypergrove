@@ -191,9 +191,11 @@ Terminal launching (both "Open terminal" and "Open/Attach Claude") is driven by 
 - `herdrSpace.ts` — one Herdr space (workspace) per worktree: `openWorktreeSpace` (the
   **Open in Herdr Space** action) focuses the worktree's space or creates it with
   `herdr workspace create --cwd` (never `herdr worktree create/open`; Grove owns the git
-  worktree) and runs `grove focus <grove>` in its first tab. A space is found by its label (the
-  worktree folder name) plus a pane whose cwd is inside the worktree, never a parent repo's
-  space. Grove saves the id it created on `Worktree.herdrWorkspaceId`, and
+  worktree), labelled with the grove name, and runs `grove focus <grove>` in its first tab. A
+  space is one with a pane whose cwd is inside the worktree (never a parent repo's space) that
+  has the id saved on the worktree (for a bare path, read from the grove's `grove.json`) or the
+  worktree folder label (older spaces). Labels alone don't identify it: users rename spaces.
+  Grove saves the id it created on `Worktree.herdrWorkspaceId`, and
   `GroveService.closeWorktree/closeGrove` close only those saved spaces that still match
   (`findOwnedWorktreeSpaces` + `closeHerdrSpaces`). The space Grove itself runs in is closed
   by a detached, delayed `herdr workspace close` so the result screen can render first.

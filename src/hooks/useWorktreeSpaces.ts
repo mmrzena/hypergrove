@@ -1,10 +1,10 @@
-import { listWorktreeSpaces } from '../terminals/herdrSpace.js';
+import { type SpaceOwner, listWorktreeSpaces } from '../terminals/herdrSpace.js';
 import { usePolledMap } from './usePolledMap.js';
 
 const RESCAN_MS = 10000;
 
 // Worktree path → id of its open Herdr space.
-export function useWorktreeSpaces(worktreePaths: string[]): Map<string, string> {
-	const key = worktreePaths.join('\n');
-	return usePolledMap(() => listWorktreeSpaces(worktreePaths), key, RESCAN_MS);
+export function useWorktreeSpaces(worktrees: SpaceOwner[]): Map<string, string> {
+	const key = worktrees.map((w) => `${w.worktreePath}\t${w.herdrWorkspaceId ?? ''}`).join('\n');
+	return usePolledMap(() => listWorktreeSpaces(worktrees), key, RESCAN_MS);
 }

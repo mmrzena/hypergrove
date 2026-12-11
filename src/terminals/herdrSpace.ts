@@ -6,9 +6,10 @@ import type { Worktree } from '../storage/types.js';
 import { isPathInside } from '../utils/pathInside.js';
 import { spawnCollect } from '../utils/spawnCollect.js';
 
-// A worktree's Herdr space is recognised by its label (the worktree folder name) plus a pane
-// whose cwd is inside the worktree. The label alone is not enough (two repos can share a folder
-// name), nor is the cwd (Grove's main space holds Claude tabs that also run in the worktree).
+// A worktree's Herdr space is a space with a pane whose cwd is inside the worktree that either has
+// the id Grove saved on the worktree or the worktree folder label (spaces made before they were
+// named after the grove). A pane alone is not enough: Grove's main space holds Claude tabs that
+// also run in the worktree. The label alone is not enough either: users rename spaces.
 
 export function isInsideHerdr(): boolean {
 	return process.env.HERDR_ENV === '1';
@@ -95,22 +96,54 @@ function readHerdrState(exec: HerdrExec): HerdrState {
 	return toHerdrState(exec(['workspace', 'list']), exec(['pane', 'list']));
 }
 
-function matchWorktreeSpace(state: HerdrState, root: string): string | null {
-	const label = worktreeSpaceLabel(root);
-	const ids = new Set(state.workspaces.filter((w) => w.label === label).map((w) => w.workspace_id));
-	const match = state.panes.find(
-		(p) => ids.has(p.workspace_id) && p.cwd !== undefined && isPathInside(p.cwd, root)
+function spacesWithPaneIn(state: HerdrState, root: string): Set<string> {
+	return new Set(
+		state.panes
+			.filter((p) => p.cwd !== undefined && isPathInside(p.cwd, root))
+			.map((p) => p.workspace_id)
 	);
+}
+
+function matchWorktreeSpace(state: HerdrState, root: string, savedId?: string): string | null {
+	const ids = spacesWithPaneIn(state, root);
+	const candidates = state.workspaces.filter((w) => ids.has(w.workspace_id));
+	const label = worktreeSpaceLabel(root);
+	const match =
+		candidates.find((w) => w.workspace_id === savedId) ?? candidates.find((w) => w.label === label);
 	return match?.workspace_id ?? null;
 }
 
-// `dir` may be a folder inside the worktree (a monorepo project). Only the nearest checkout root
-// is matched, never a parent repo, so a worktree without a space can't resolve to the main space.
-export function findWorktreeSpace(dir: string, exec: HerdrExec = defaultExec): string | null {
-	return isInsideHerdr() ? matchWorktreeSpace(readHerdrState(exec), checkoutRoot(dir)) : null;
+// The space id saved on the worktree at `root`, read from grove.json in the grove folder that
+// holds it. Worktrees elsewhere (adopted ones) have none here.
+function savedSpaceId(root: string): string | undefined {
+	try {
+		const metadata = JSON.parse(
+			fs.readFileSync(path.join(path.dirname(root), 'grove.json'), 'utf8')
+		) as { worktrees?: SpaceOwner[] };
+		return metadata.worktrees?.find((w) => path.resolve(w.worktreePath) === root)?.herdrWorkspaceId;
+	} catch {
+		return undefined;
+	}
 }
 
-type SpaceOwner = Pick<Worktree, 'worktreePath' | 'herdrWorkspaceId'>;
+// A path may be a folder inside the worktree (a monorepo project). Only the nearest checkout root
+// is matched, never a parent repo, so a worktree without a space can't resolve to the main space.
+// For a path, the saved space id is read from the grove's grove.json.
+export function findWorktreeSpace(
+	target: string | SpaceOwner,
+	exec: HerdrExec = defaultExec
+): string | null {
+	if (!isInsideHerdr()) {
+		return null;
+	}
+	if (typeof target === 'string') {
+		const root = checkoutRoot(target);
+		return matchWorktreeSpace(readHerdrState(exec), root, savedSpaceId(root));
+	}
+	return matchWorktreeSpace(readHerdrState(exec), target.worktreePath, target.herdrWorkspaceId);
+}
+
+export type SpaceOwner = Pick<Worktree, 'worktreePath' | 'herdrWorkspaceId'>;
 
 export function findOwnedWorktreeSpaces(
 	worktrees: SpaceOwner[],
@@ -124,17 +157,17 @@ export function findOwnedWorktreeSpaces(
 	}
 	const state = readHerdrState(exec);
 	return saved
-		.filter((w) => matchWorktreeSpace(state, w.worktreePath) === w.workspaceId)
+		.filter((w) => spacesWithPaneIn(state, w.worktreePath).has(w.workspaceId))
 		.map((w) => w.workspaceId);
 }
 
 // Worktree path → id of its open Herdr space, for worktrees that have one. Non-blocking, for the UI.
 export async function listWorktreeSpaces(
-	worktreePaths: string[],
+	worktrees: SpaceOwner[],
 	exec: HerdrExecAsync = defaultExecAsync
 ): Promise<Map<string, string>> {
 	const spaces = new Map<string, string>();
-	if (!isInsideHerdr() || worktreePaths.length === 0) {
+	if (!isInsideHerdr() || worktrees.length === 0) {
 		return spaces;
 	}
 	const [workspaces, panes] = await Promise.all([
@@ -142,8 +175,8 @@ export async function listWorktreeSpaces(
 		exec(['pane', 'list']),
 	]);
 	const state = toHerdrState(workspaces, panes);
-	for (const worktreePath of worktreePaths) {
-		const id = matchWorktreeSpace(state, worktreePath);
+	for (const { worktreePath, herdrWorkspaceId } of worktrees) {
+		const id = matchWorktreeSpace(state, worktreePath, herdrWorkspaceId);
 		if (id) {
 			spaces.set(worktreePath, id);
 		}
@@ -159,17 +192,26 @@ export type OpenSpaceResult =
 	| { success: true; workspaceId: string; created: boolean }
 	| { success: false; message: string };
 
+export interface OpenSpaceOptions {
+	/** Where the space's first tab starts. */
+	cwd: string;
+	/** Run in the first tab. */
+	command: string;
+	/** Label of a new space (the grove name). An existing space keeps its label, which may be
+	 * one the user chose. */
+	label: string;
+}
+
 export function openWorktreeSpace(
-	worktreePath: string,
-	cwd: string,
-	command: string,
+	worktree: SpaceOwner,
+	{ cwd, command, label }: OpenSpaceOptions,
 	exec: HerdrExec = defaultExec
 ): OpenSpaceResult {
 	if (!isInsideHerdr()) {
 		return { success: false, message: 'Herdr spaces work only when Grove runs inside Herdr' };
 	}
 
-	const existing = findWorktreeSpace(worktreePath, exec);
+	const existing = findWorktreeSpace(worktree, exec);
 	if (existing) {
 		exec(['workspace', 'focus', existing]);
 		return { success: true, workspaceId: existing, created: false };
@@ -181,7 +223,7 @@ export function openWorktreeSpace(
 		'--cwd',
 		cwd,
 		'--label',
-		worktreeSpaceLabel(worktreePath),
+		label.trim() || worktreeSpaceLabel(worktree.worktreePath),
 		'--focus',
 	]);
 	const workspaceId = created?.workspace?.workspace_id;
