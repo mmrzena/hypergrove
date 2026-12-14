@@ -43,6 +43,7 @@ import type {
 import type { IGroveConfigService } from '../../storage/GroveConfigService.js';
 import type { Settings, Worktree, WorktreeReference } from '../../storage/types.js';
 import { isInsideHerdr, isOwnHerdrSpace, openWorktreeSpace } from '../../terminals/herdrSpace.js';
+import { setBounded } from '../../utils/boundedSet.js';
 import {
 	type ClaudeAgentInfo,
 	agentsForWorktree,
@@ -425,6 +426,7 @@ interface GrovePanesProps {
 }
 
 const STATS_TTL_MS = 10000;
+const STATS_CACHE_LIMIT = 200;
 const RESULT_MESSAGE_MS = 2000;
 const statsCache = new Map<string, { status: WorktreeStatus; fetchedAt: number }>();
 
@@ -688,7 +690,7 @@ export function GrovePanes({
 					} catch {
 						return;
 					}
-					statsCache.set(path, { status, fetchedAt: Date.now() });
+					setBounded(statsCache, path, { status, fetchedAt: Date.now() }, STATS_CACHE_LIMIT);
 					if (cancelled) {
 						return;
 					}

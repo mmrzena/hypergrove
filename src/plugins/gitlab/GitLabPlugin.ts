@@ -2,6 +2,7 @@
  * GitLab Plugin
  * Integrates Grove with GitLab (repositories, merge requests, issues)
  */
+import { setBounded } from '../../utils/boundedSet.js';
 import { BasePlugin } from '../BasePlugin.js';
 import type { PluginMetadata } from '../types.js';
 import {
@@ -24,6 +25,8 @@ import type {
  * Plugin ID constant
  */
 export const GITLAB_PLUGIN_ID = 'gitlab';
+
+const MR_CACHE_LIMIT = 200;
 
 /**
  * How long a resolved merge request status is cached before it is refetched (ms)
@@ -242,7 +245,7 @@ export class GitLabPlugin extends BasePlugin {
 
 		const promise = this.fetchMergeRequestStatus(parsed.projectPath, branch)
 			.then((value) => {
-				this.mrCache.set(key, { value, fetchedAt: Date.now() });
+				setBounded(this.mrCache, key, { value, fetchedAt: Date.now() }, MR_CACHE_LIMIT);
 				return value;
 			})
 			.finally(() => {
