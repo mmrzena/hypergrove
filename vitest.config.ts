@@ -12,7 +12,8 @@ export default defineConfig({
 			exclude: [
 				'node_modules/',
 				'dist/',
-				'src/index.tsx',
+				'src/index.ts',
+				'src/main.tsx',
 				'src/components/**',
 				'src/screens/**',
 				'src/navigation/**',

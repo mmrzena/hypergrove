@@ -5,7 +5,7 @@
  * `node grove`) into a discriminated {@link ParsedCommand} union. It performs no
  * I/O and never calls `process.exit` — usage errors are returned as an `error`
  * command whose `lines` the caller prints to stderr before exiting. This keeps
- * the dispatch in `index.tsx` to "parse → act" and makes the parsing logic
+ * the dispatch in `main.tsx` to "parse → act" and makes the parsing logic
  * exhaustively testable.
  */
 

@@ -246,7 +246,7 @@ immediately when direnv is not installed or the folder is already whitelisted.
 
 In **repo/workspace mode** the setup wizard never runs and the groves folder is
 derived from the context, so the trust check happens at startup instead: when
-`shouldOfferDirenvWhitelist` returns true, `index.tsx` routes the initial screen to
+`shouldOfferDirenvWhitelist` returns true, `main.tsx` routes the initial screen to
 `DirenvTrustScreen` (a one-time gate before `home`). That screen records the folder
 it asked about in `Settings.direnvWhitelistPromptedFolder` (per-context) so a
 decline is not re-prompted on the next launch — accepting whitelists the folder,
@@ -353,7 +353,7 @@ version bump is silently ignored on `claude plugin update`. Therefore:
   version commit) and enforced in `prepublishOnly` via `--check`. It edits only
   the version string in place, so output stays Prettier-clean. A guard test
   (`src/__tests__/pluginManifestVersion.test.ts`) fails on drift.
-- On UI startup (`src/index.tsx`), if the installed plugin version is behind the
+- On UI startup (`src/main.tsx`), if the installed plugin version is behind the
   bundled version, Grove fires `syncPluginDetached()` (unawaited, never blocks) so
   a freshly npm-updated Grove catches the skill up; the user restarts Claude Code
   to apply.
@@ -680,7 +680,7 @@ To understand specific parts of Grove:
 - `src/services/interfaces.ts` - Service interfaces
 - `src/navigation/types.ts` - Screen routing types
 
-**Entry Point**: `src/index.tsx` - CLI parsing and app bootstrap
+**Entry Point**: `src/index.ts` (loads React's production build, see its comment) → `src/main.tsx` - CLI parsing and app bootstrap
 
 ### Current Limitations
 
