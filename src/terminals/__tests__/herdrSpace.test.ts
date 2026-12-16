@@ -2,8 +2,10 @@ import { Volume } from 'memfs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockFs } from '../../__tests__/helpers.js';
+import { clearJsonFileCache } from '../../storage/jsonFileCache.js';
 import {
 	type HerdrExec,
+	claimOwnSpace,
 	closeHerdrSpaces,
 	findOwnedWorktreeSpaces,
 	findWorktreeSpace,
@@ -32,7 +34,13 @@ function reply(result: unknown): string {
 
 function fakeHerdr(
 	workspaces: Array<{ workspace_id: string; label: string }>,
-	panes: Array<{ pane_id: string; workspace_id: string; cwd: string }>
+	panes: Array<{
+		pane_id: string;
+		workspace_id: string;
+		tab_id?: string;
+		cwd: string;
+		foreground_cwd?: string;
+	}>
 ) {
 	const calls: string[][] = [];
 	const exec: HerdrExec = (args) => {
@@ -61,6 +69,7 @@ describe('herdrSpace', () => {
 		vol.fromJSON({ [`${WT}/.git`]: 'gitdir: /repo/.git/worktrees/x', [`${WT}/apps/web/x`]: '' });
 		vi.stubEnv('HERDR_ENV', '1');
 		vi.stubEnv('HERDR_WORKSPACE_ID', 'wMain');
+		clearJsonFileCache();
 	});
 
 	afterEach(() => {
@@ -106,10 +115,13 @@ describe('herdrSpace', () => {
 			expect(findWorktreeSpace(`${WT}/apps/web`, exec)).toBe('w5');
 		});
 
-		it('ignores a renamed space without a saved id', () => {
+		it('ignores a renamed space without a saved id that also has a pane elsewhere', () => {
 			const { exec } = fakeHerdr(
 				[{ workspace_id: 'w5', label: 'My grove' }],
-				[{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT }]
+				[
+					{ pane_id: 'w5:p1', workspace_id: 'w5', cwd: WT },
+					{ pane_id: 'w5:p2', workspace_id: 'w5', cwd: '/repo' },
+				]
 			);
 			expect(findWorktreeSpace(WT, exec)).toBeNull();
 		});
@@ -118,7 +130,10 @@ describe('herdrSpace', () => {
 			vi.stubEnv('HERDR_WORKSPACE_ID', 'wOther');
 			const { exec } = fakeHerdr(
 				[{ workspace_id: 'wMain', label: 'monorepo' }],
-				[{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT }]
+				[
+					{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: '/repo' },
+					{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT },
+				]
 			);
 			expect(findWorktreeSpace(WT, exec)).toBeNull();
 		});
@@ -140,7 +155,10 @@ describe('herdrSpace', () => {
 		it('ignores the main space even when it holds a tab in the worktree', () => {
 			const { exec } = fakeHerdr(
 				[{ workspace_id: 'wMain', label: 'monorepo' }],
-				[{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT }]
+				[
+					{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: '/repo' },
+					{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT },
+				]
 			);
 			expect(findWorktreeSpace(WT, exec)).toBeNull();
 		});
@@ -150,6 +168,45 @@ describe('herdrSpace', () => {
 			const { exec, calls } = fakeHerdr([], []);
 			expect(findWorktreeSpace(WT, exec)).toBeNull();
 			expect(calls).toEqual([]);
+		});
+	});
+
+	describe('findWorktreeSpace fallbacks', () => {
+		it('uses the id saved on disk when the worktree object predates it', () => {
+			vol.fromJSON({
+				'/groves/g1/grove.json': JSON.stringify({
+					worktrees: [{ worktreePath: WT, herdrWorkspaceId: 'w15' }],
+				}),
+			});
+			const { exec } = fakeHerdr(
+				[
+					{ workspace_id: 'wMain', label: 'GROVE' },
+					{ workspace_id: 'w15', label: 'my grove' },
+				],
+				[
+					{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: '/repo' },
+					{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT },
+					{ pane_id: 'w15:p1', workspace_id: 'w15', cwd: '/repo', foreground_cwd: WT },
+					{ pane_id: 'w15:p2', workspace_id: 'w15', cwd: WT },
+				]
+			);
+			expect(findWorktreeSpace({ worktreePath: WT }, exec)).toBe('w15');
+		});
+
+		it('finds a renamed space without a saved id whose panes are all in the worktree', () => {
+			const { exec } = fakeHerdr(
+				[
+					{ workspace_id: 'wMain', label: 'GROVE' },
+					{ workspace_id: 'w8', label: 'SOTI' },
+				],
+				[
+					{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: '/repo' },
+					{ pane_id: 'wMain:p2', workspace_id: 'wMain', cwd: WT },
+					{ pane_id: 'w8:p1', workspace_id: 'w8', cwd: WT },
+					{ pane_id: 'w8:p2', workspace_id: 'w8', cwd: `${WT}/apps/web` },
+				]
+			);
+			expect(findWorktreeSpace({ worktreePath: WT }, exec)).toBe('w8');
 		});
 	});
 
@@ -212,6 +269,7 @@ describe('herdrSpace', () => {
 				success: true,
 				workspaceId: 'w5',
 				created: false,
+				save: false,
 			});
 			expect(calls).toContainEqual(['workspace', 'focus', 'w5']);
 			expect(calls.some((c) => c[1] === 'create' || c[1] === 'rename')).toBe(false);
@@ -233,7 +291,7 @@ describe('herdrSpace', () => {
 				{ cwd: WT, command: 'grove', label: 'My grove' },
 				exec
 			);
-			expect(result).toEqual({ success: true, workspaceId: 'wMain', created: false });
+			expect(result).toEqual({ success: true, workspaceId: 'wMain', created: false, save: false });
 			expect(calls).toContainEqual(['workspace', 'focus', 'wMain']);
 		});
 
@@ -249,6 +307,7 @@ describe('herdrSpace', () => {
 				success: true,
 				workspaceId: 'wN',
 				created: true,
+				save: true,
 			});
 			expect(calls).toContainEqual([
 				'workspace',
@@ -286,6 +345,34 @@ describe('herdrSpace', () => {
 				'monorepo-33fa9',
 				'--focus',
 			]);
+		});
+	});
+
+	describe('openWorktreeSpace saving', () => {
+		const opts = { cwd: WT, command: 'grove focus g1', label: '[WH] Design system' };
+
+		it('asks to save a grove-named space whose id is not the saved one', () => {
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'w15', label: '[WH] Design system' }],
+				[{ pane_id: 'w15:p1', workspace_id: 'w15', cwd: WT }]
+			);
+			expect(
+				openWorktreeSpace({ worktreePath: WT, herdrWorkspaceId: 'w16' }, opts, exec)
+			).toMatchObject({
+				workspaceId: 'w15',
+				save: true,
+			});
+		});
+
+		it('does not save a space the user renamed', () => {
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'w8', label: 'SOTI' }],
+				[{ pane_id: 'w8:p1', workspace_id: 'w8', cwd: WT }]
+			);
+			expect(openWorktreeSpace({ worktreePath: WT }, opts, exec)).toMatchObject({
+				workspaceId: 'w8',
+				save: false,
+			});
 		});
 	});
 
@@ -338,6 +425,71 @@ describe('herdrSpace', () => {
 				0
 			);
 			expect(calls).toEqual([]);
+		});
+	});
+
+	describe('claimOwnSpace', () => {
+		it('renames the own space to the grove and its tab to grove', () => {
+			vi.stubEnv('HERDR_TAB_ID', 'wMain:t1');
+			const { exec, calls } = fakeHerdr([], []);
+			expect(claimOwnSpace('[FE] my task', [], exec)).toBe('wMain');
+			expect(calls.slice(2)).toEqual([
+				['workspace', 'rename', 'wMain', '[FE] my task'],
+				['tab', 'rename', 'wMain:t1', 'grove'],
+			]);
+		});
+
+		it('leaves a renamed space alone whose panes are all in another worktree', () => {
+			const { exec, calls } = fakeHerdr(
+				[{ workspace_id: 'wMain', label: 'SOTI' }],
+				[{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: WT }]
+			);
+			expect(claimOwnSpace('g', [{ worktreePath: WT }], exec)).toBeNull();
+			expect(calls.some((c) => c[1] === 'rename')).toBe(false);
+		});
+
+		it("leaves a space with other tabs alone, like Grove's main space", () => {
+			vi.stubEnv('HERDR_TAB_ID', 'wMain:t1');
+			const { exec, calls } = fakeHerdr(
+				[{ workspace_id: 'wMain', label: 'GROVE' }],
+				[
+					{ pane_id: 'wMain:p1', workspace_id: 'wMain', tab_id: 'wMain:t1', cwd: '/repo' },
+					{ pane_id: 'wMain:p2', workspace_id: 'wMain', tab_id: 'wMain:t2', cwd: '/repo' },
+				]
+			);
+			expect(claimOwnSpace('g', [], exec)).toBeNull();
+			expect(calls.some((c) => c[1] === 'rename')).toBe(false);
+		});
+
+		it('does nothing outside Herdr', () => {
+			vi.stubEnv('HERDR_ENV', '');
+			const { exec, calls } = fakeHerdr([], []);
+			expect(claimOwnSpace('g', [], exec)).toBeNull();
+			expect(calls).toEqual([]);
+		});
+
+		it("leaves a space alone that is already another worktree's space", () => {
+			const { exec, calls } = fakeHerdr(
+				[{ workspace_id: 'wMain', label: 'other grove' }],
+				[{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: WT }]
+			);
+			expect(claimOwnSpace('g', [{ worktreePath: WT, herdrWorkspaceId: 'wMain' }], exec)).toBeNull();
+			expect(calls.some((c) => c[1] === 'rename')).toBe(false);
+		});
+
+		it('returns null when Herdr rejects the rename', () => {
+			const exec: HerdrExec = (args) => (args[1] === 'rename' ? null : reply({}));
+			expect(claimOwnSpace('g', [], exec)).toBeNull();
+		});
+	});
+
+	describe('foreground cwd', () => {
+		it('matches a saved space whose pane runs Grove inside the worktree from a shell outside it', () => {
+			const { exec } = fakeHerdr(
+				[{ workspace_id: 'wMain', label: 'my grove' }],
+				[{ pane_id: 'wMain:p1', workspace_id: 'wMain', cwd: '/repo', foreground_cwd: WT }]
+			);
+			expect(findWorktreeSpace({ worktreePath: WT, herdrWorkspaceId: 'wMain' }, exec)).toBe('wMain');
 		});
 	});
 });

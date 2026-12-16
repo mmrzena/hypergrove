@@ -193,8 +193,13 @@ Terminal launching (both "Open terminal" and "Open/Attach Claude") is driven by 
   `herdr workspace create --cwd` (never `herdr worktree create/open`; Grove owns the git
   worktree), labelled with the grove name, and runs `grove focus <grove>` in its first tab. A
   space is one with a pane whose cwd is inside the worktree (never a parent repo's space) that
-  has the id saved on the worktree (for a bare path, read from the grove's `grove.json`) or the
-  worktree folder label (older spaces). Labels alone don't identify it: users rename spaces.
+  has the id saved on the worktree (also read from the grove's `grove.json`, since an in-memory
+  worktree may predate the save) or the worktree folder label (older spaces), or else, only for
+  finding and focusing it, whose panes are all inside the worktree (a space the user renamed).
+  Labels alone don't identify it: users rename spaces. **Open in Herdr Space** reads **Switch to
+  Herdr Space** when the space is open elsewhere and is hidden in the space itself. It saves the
+  id of a space it created, or of a found space labelled with the grove name whose id isn't the
+  saved one (the saved id went stale), never of a space the user renamed.
   Grove saves the id it created on `Worktree.herdrWorkspaceId`, and
   `GroveService.closeWorktree/closeGrove` close only those saved spaces that still match
   (`findOwnedWorktreeSpaces` + `closeHerdrSpaces`). The space Grove itself runs in is closed
@@ -262,6 +267,16 @@ Groves pane and the adoptable scan, and has no Sessions view: Herdr's sidebar li
 `HomeTabs` drops the Sessions tab and `StatusBar` hides the agent summary.
 In `GrovePanes`, `esc` no longer leaves the grove and `G` (`onShowAllGroves`) leaves focus
 mode for the full list. When the focused grove is closed, Grove shows a message and exits.
+`grove new "<name>" [repo]` is `create` whose repo defaults to the one the cwd is in, monorepo
+project included (`selectionForDir` in `src/commands/create.ts`; it resolves worktrees to their
+main repo). `grove create <name> <repo>` run in a terminal (or with `--open`; `--no-open` skips it) ends in
+focus mode on the new grove: `enterCreatedGrove` (`src/commands/create.ts`) renames the current
+Herdr space to the grove (`claimOwnSpace`, which skips a space that is already another worktree's
+space, a space with other tabs, and empty groves), saves it as the worktree's `herdrWorkspaceId`, opens Claude in a second
+tab via the `herdr` adapter (`openSession`; `--no-claude` skips it), and `chdir`s into the
+worktree. Space matching checks each pane's `foreground_cwd` as well as `cwd`, so the space
+matches while Grove runs there; when the UI quits, `main.tsx` starts `$SHELL` in the worktree so
+the pane stays inside it.
 `--worktree <path>` (passed by the Herdr space command; otherwise the cwd) selects the worktree
 containing that path on start, and the grove's `## Purpose` from CONTEXT.md is shown under the
 tabs (`parseGrovePurpose`).

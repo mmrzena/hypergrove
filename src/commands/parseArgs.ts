@@ -8,6 +8,7 @@
  * the dispatch in `main.tsx` to "parse → act" and makes the parsing logic
  * exhaustively testable.
  */
+import type { CreateOptions, CreateSource } from './types.js';
 
 /** The default agent type when an `--agent`/`--agent-type` flag is omitted. */
 export const DEFAULT_AGENT_TYPE = 'claude';
@@ -22,7 +23,7 @@ export type ParsedCommand =
 	| { cmd: 'version' }
 	| { cmd: 'update' }
 	| { cmd: 'workspace-init' }
-	| { cmd: 'create'; name: string; repository?: string; empty: boolean }
+	| ({ cmd: 'create'; name: string; source: CreateSource } & CreateOptions)
 	| {
 			cmd: 'add-worktree';
 			groveId: string;
@@ -96,6 +97,10 @@ export function parseArgs(argv: string[]): ParsedCommand {
 
 	if (argv[0] === 'create') {
 		return parseCreate(argv.slice(1));
+	}
+
+	if (argv[0] === 'new') {
+		return parseNew(argv.slice(1));
 	}
 
 	if (argv[0] === 'add-worktree') {
@@ -209,13 +214,45 @@ function parseWorkspace(workspaceArgs: string[]): ParsedCommand {
 	};
 }
 
+const NEW_FLAGS = ['--open', '--no-open', '--no-claude'];
+const CREATE_FLAGS = ['--empty', ...NEW_FLAGS];
+const NEW_USAGE = [
+	'✗ Usage: grove new "<name>" [repository]',
+	'  quote a name with spaces; without a repository, the one you are in is used',
+];
+
+/**
+ * Parse `new "<name>" [repository]`, a shorter `create`: the repository may be left out (the
+ * caller takes the one the current folder is in), so the name must be one (quoted) argument.
+ */
+function parseNew(newArgs: string[]): ParsedCommand {
+	const positional = newArgs.filter((a) => !NEW_FLAGS.includes(a));
+	if (positional.length < 1 || positional.length > 2 || positional.some((a) => a.startsWith('--'))) {
+		return { cmd: 'error', lines: NEW_USAGE };
+	}
+	const [name, repository] = positional;
+	const source: CreateSource = repository ? { repository } : { fromCwd: true };
+	return { cmd: 'create', name, source, ...createOptions(newArgs) };
+}
+
+function createOptions(args: string[]): CreateOptions {
+	const options: CreateOptions = { claude: !args.includes('--no-claude') };
+	if (args.includes('--no-open')) {
+		options.open = false;
+	} else if (args.includes('--open')) {
+		options.open = true;
+	}
+	return options;
+}
+
 /**
  * Parse `create <name> [repository]` / `create <name> --empty`. The name may
  * contain spaces: every token between `create` and the repository is joined.
  */
 function parseCreate(createArgs: string[]): ParsedCommand {
 	const empty = createArgs.includes('--empty');
-	const filteredArgs = createArgs.filter((a) => a !== '--empty');
+	const options = createOptions(createArgs);
+	const filteredArgs = createArgs.filter((a) => !CREATE_FLAGS.includes(a));
 
 	if (filteredArgs.length < 1) {
 		return {
@@ -230,7 +267,7 @@ function parseCreate(createArgs: string[]): ParsedCommand {
 
 	if (empty) {
 		// All remaining args form the name
-		return { cmd: 'create', name: filteredArgs.join(' '), empty: true };
+		return { cmd: 'create', name: filteredArgs.join(' '), source: { empty: true }, ...options };
 	}
 
 	if (filteredArgs.length < 2) {
@@ -246,7 +283,7 @@ function parseCreate(createArgs: string[]): ParsedCommand {
 
 	const repository = filteredArgs[filteredArgs.length - 1];
 	const name = filteredArgs.slice(0, -1).join(' ');
-	return { cmd: 'create', name, repository, empty: false };
+	return { cmd: 'create', name, source: { repository }, ...options };
 }
 
 /**

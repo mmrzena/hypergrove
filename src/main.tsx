@@ -1,18 +1,24 @@
 import React from 'react';
 
-import { render } from 'ink';
+import { type Instance, render } from 'ink';
+
+import { spawnSync } from 'child_process';
+import fs from 'fs';
 
 import {
+	type FocusTarget,
 	addWorktree,
 	adoptWorktree,
 	checkForUpdate,
 	closeGroveCommand,
 	closeWorktreeCommand,
 	createGrove,
+	enterCreatedGrove,
 	formatGrovesText,
 	groveStatus,
 	handleSessionHook,
 	initWorkspace,
+	isInteractive,
 	listGroves,
 	manageSkill,
 	openClaude,
@@ -133,6 +139,50 @@ if (!isFirstRun && !settings.selectedTerminal) {
 	}
 }
 
+function startUi(focus?: FocusTarget): Instance {
+	// Best-effort: if the Grove skill plugin is installed but behind the version
+	// bundled with this (freshly npm-updated) Grove, sync it in the background.
+	// Fully detached and unawaited so it never delays the UI; a version bump is
+	// required for it to have any effect, so this is a no-op in the common case.
+	const installedSkillVersion = getInstalledPluginVersion();
+	if (installedSkillVersion && isNewerVersion(getAppVersion(), installedSkillVersion)) {
+		syncPluginDetached();
+	}
+
+	// Clear terminal to give app full height
+	console.clear();
+	// Choose the initial screen:
+	// - global (no workspace, no git repo): the workspace/repo switcher
+	// - first run in a context that needs setup: the setup wizard
+	// - repo/workspace mode where the auto-derived groves folder isn't yet
+	//   trusted by direnv: a one-time trust prompt (the wizard never runs here)
+	// - otherwise: the normal home screen for the current context
+	let initialScreen: keyof Routes;
+	if (focus) {
+		initialScreen = 'home';
+	} else if (workspaceContext.type === 'global') {
+		initialScreen = 'globalHome';
+	} else if (isFirstRun) {
+		initialScreen = 'setupWizard';
+	} else {
+		const settings = settingsService.readSettings();
+		initialScreen = shouldOfferDirenvWhitelist(
+			settings.workingFolder,
+			settings.direnvWhitelistPromptedFolder
+		)
+			? 'direnvTrust'
+			: 'home';
+	}
+	return render(
+		<App
+			initialScreen={initialScreen}
+			focusGroveId={focus?.groveId}
+			focusWorktreePath={focus && (focus.worktreePath ?? process.cwd())}
+		/>,
+		{ incrementalRendering: true }
+	);
+}
+
 // Parse command-line arguments into a command, then dispatch.
 const command = parseArgs(process.argv.slice(2));
 
@@ -146,7 +196,16 @@ if (command.cmd === 'help') {
 	console.log('  (no command)                                  Open interactive UI');
 	console.log('  create <name> <repository>                    Create a new grove with a worktree');
 	console.log(
+		'    [--open|--no-open] [--no-claude]            Then open it here (default in a terminal);'
+	);
+	console.log(
+		'                                                in Herdr, with Claude in a second tab'
+	);
+	console.log(
 		'  create <name> --empty                         Create an empty grove without worktrees'
+	);
+	console.log(
+		'  new "<name>" [repository]                     Same as create; default repository: the one you are in'
 	);
 	console.log('  add-worktree <grove-id> <name> <repository>   Add a worktree to an existing grove');
 	console.log(
@@ -227,7 +286,7 @@ if (command.cmd === 'help') {
 		process.exit(1);
 	}
 } else if (command.cmd === 'create') {
-	const result = await createGrove(command.name, command.repository);
+	const result = await createGrove(command.name, command.source);
 
 	if (result.success) {
 		console.log('✓', result.message);
@@ -236,6 +295,19 @@ if (command.cmd === 'help') {
 		}
 		if (result.groveId) {
 			console.log('  ID:', result.groveId);
+		}
+		const open = command.open ?? (isInteractive() && Boolean(process.stdout.isTTY));
+		if (!open || !result.grove) {
+			process.exit(0);
+		}
+		const entered = await enterCreatedGrove(result.grove, { claude: command.claude });
+		await startUi(entered.focus).waitUntilExit();
+		if (entered.warning) {
+			console.error('✗', entered.warning);
+		}
+		if (entered.shellDir && fs.existsSync(entered.shellDir)) {
+			const shell = spawnSync(process.env.SHELL || 'sh', { cwd: entered.shellDir, stdio: 'inherit' });
+			process.exit(shell.status ?? 1);
 		}
 		process.exit(0);
 	} else {
@@ -443,15 +515,6 @@ if (command.cmd === 'help') {
 	}
 } else {
 	// command.cmd === 'ui'
-	// Best-effort: if the Grove skill plugin is installed but behind the version
-	// bundled with this (freshly npm-updated) Grove, sync it in the background.
-	// Fully detached and unawaited so it never delays the UI; a version bump is
-	// required for it to have any effect, so this is a no-op in the common case.
-	const installedSkillVersion = getInstalledPluginVersion();
-	if (installedSkillVersion && isNewerVersion(getAppVersion(), installedSkillVersion)) {
-		syncPluginDetached();
-	}
-
 	// Inside a grove's folder the UI opens on that grove alone; `grove focus` asks for it explicitly.
 	const focus = resolveFocusGrove(command.focus?.groveId, process.cwd());
 	if (focus && 'error' in focus) {
@@ -463,37 +526,5 @@ if (command.cmd === 'help') {
 		process.exit(1);
 	}
 
-	// Clear terminal to give app full height
-	console.clear();
-	// Choose the initial screen:
-	// - global (no workspace, no git repo): the workspace/repo switcher
-	// - first run in a context that needs setup: the setup wizard
-	// - repo/workspace mode where the auto-derived groves folder isn't yet
-	//   trusted by direnv: a one-time trust prompt (the wizard never runs here)
-	// - otherwise: the normal home screen for the current context
-	let initialScreen: keyof Routes;
-	if (focus) {
-		initialScreen = 'home';
-	} else if (workspaceContext.type === 'global') {
-		initialScreen = 'globalHome';
-	} else if (isFirstRun) {
-		initialScreen = 'setupWizard';
-	} else {
-		const settings = settingsService.readSettings();
-		initialScreen = shouldOfferDirenvWhitelist(
-			settings.workingFolder,
-			settings.direnvWhitelistPromptedFolder
-		)
-			? 'direnvTrust'
-			: 'home';
-	}
-	// Start the interactive UI
-	render(
-		<App
-			initialScreen={initialScreen}
-			focusGroveId={focus?.groveId}
-			focusWorktreePath={focus ? (command.focus?.worktreePath ?? process.cwd()) : undefined}
-		/>,
-		{ incrementalRendering: true }
-	);
+	startUi(focus ? { groveId: focus.groveId, worktreePath: command.focus?.worktreePath } : undefined);
 }
