@@ -2,26 +2,15 @@ import React, { useEffect, useState } from 'react';
 
 import { Box, Text, useInput } from 'ink';
 
-import path from 'path';
-
 import { useService } from '../di/index.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { openTerminalInPath, resolveTerminalId } from '../services/index.js';
 import { GrovesServiceToken, SettingsServiceToken } from '../services/tokens.js';
 import type { TerminalId, Worktree } from '../storage/index.js';
+import { worktreeOpenPath } from '../utils/worktreePath.js';
 
 interface OpenTerminalScreenProps {
 	groveId: string;
-}
-
-/**
- * Get the terminal path for a worktree, including project path for monorepos
- */
-function getTerminalPath(worktree: Worktree): string {
-	if (worktree.projectPath) {
-		return path.join(worktree.worktreePath, worktree.projectPath);
-	}
-	return worktree.worktreePath;
 }
 
 export function OpenTerminalScreen({ groveId }: OpenTerminalScreenProps) {
@@ -78,7 +67,7 @@ export function OpenTerminalScreen({ groveId }: OpenTerminalScreenProps) {
 
 			// If only one worktree, open terminal directly
 			if (metadata.worktrees.length === 1) {
-				const terminalPath = getTerminalPath(metadata.worktrees[0]);
+				const terminalPath = worktreeOpenPath(metadata.worktrees[0]);
 				const result = openTerminalInPath(terminalPath, resolvedId, customConfig);
 				if (result.success) {
 					goBack();
@@ -102,7 +91,7 @@ export function OpenTerminalScreen({ groveId }: OpenTerminalScreenProps) {
 	}, [groveId, goBack]);
 
 	const handleSelect = (worktree: Worktree) => {
-		const terminalPath = getTerminalPath(worktree);
+		const terminalPath = worktreeOpenPath(worktree);
 		const customConfig = terminalId
 			? settingsService.readSettings().terminalConfigs?.[terminalId]
 			: undefined;

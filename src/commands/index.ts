@@ -1,6 +1,6 @@
 export { registerRepository } from './register.js';
 export { initWorkspace } from './workspace.js';
-export { createGrove } from './create.js';
+export { type FocusTarget, createGrove, enterCreatedGrove } from './create.js';
 export { addWorktree } from './addWorktree.js';
 export { adoptWorktree } from './adoptWorktree.js';
 export { closeGroveCommand } from './closeGrove.js';
@@ -35,3 +35,4 @@ export type { ClaudeAsanaResult } from './claudeAsana.js';
 export type { SessionCommandResult } from './sessions.js';
 export type { SetupHooksResult } from './setupHooks.js';
 export { resolveFocusGrove } from './focus.js';
+export { isInteractive } from './confirm.js';

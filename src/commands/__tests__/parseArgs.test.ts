@@ -87,8 +87,8 @@ describe('parseArgs', () => {
 			expect(parseArgs(['create', 'my-grove', 'my-repo'])).toEqual({
 				cmd: 'create',
 				name: 'my-grove',
-				repository: 'my-repo',
-				empty: false,
+				source: { repository: 'my-repo' },
+				claude: true,
 			});
 		});
 
@@ -96,8 +96,8 @@ describe('parseArgs', () => {
 			expect(parseArgs(['create', 'my', 'cool', 'grove', 'my-repo'])).toEqual({
 				cmd: 'create',
 				name: 'my cool grove',
-				repository: 'my-repo',
-				empty: false,
+				source: { repository: 'my-repo' },
+				claude: true,
 			});
 		});
 
@@ -105,7 +105,8 @@ describe('parseArgs', () => {
 			expect(parseArgs(['create', 'my', 'grove', '--empty'])).toEqual({
 				cmd: 'create',
 				name: 'my grove',
-				empty: true,
+				source: { empty: true },
+				claude: true,
 			});
 		});
 
@@ -113,7 +114,51 @@ describe('parseArgs', () => {
 			expect(parseArgs(['create', '--empty', 'my-grove'])).toEqual({
 				cmd: 'create',
 				name: 'my-grove',
-				empty: true,
+				source: { empty: true },
+				claude: true,
+			});
+		});
+
+		it('parses --open and --no-open in any position', () => {
+			expect(parseArgs(['create', 'my', 'grove', 'my-repo', '--open'])).toEqual({
+				cmd: 'create',
+				name: 'my grove',
+				source: { repository: 'my-repo' },
+				open: true,
+				claude: true,
+			});
+			expect(parseArgs(['create', '--no-open', 'my-grove', '--empty'])).toMatchObject({
+				name: 'my-grove',
+				open: false,
+			});
+			expect(parseArgs(['create', 'my-grove', 'my-repo'])).not.toHaveProperty('open');
+		});
+
+		it('parses new with a quoted name and an optional repository', () => {
+			expect(parseArgs(['new', 'My new worktree'])).toEqual({
+				cmd: 'create',
+				name: 'My new worktree',
+				source: { fromCwd: true },
+				claude: true,
+			});
+			expect(parseArgs(['new', 'My task', 'monorepo', '--no-claude'])).toMatchObject({
+				name: 'My task',
+				source: { repository: 'monorepo' },
+				claude: false,
+			});
+		});
+
+		it('errors on new with an unquoted multi-word name, no name, or --empty', () => {
+			expect(parseArgs(['new', 'My', 'new', 'worktree']).cmd).toBe('error');
+			expect(parseArgs(['new']).cmd).toBe('error');
+			expect(parseArgs(['new', 'x', '--empty']).cmd).toBe('error');
+		});
+
+		it('parses --no-claude', () => {
+			expect(parseArgs(['create', 'my-grove', 'my-repo', '--no-claude'])).toMatchObject({
+				name: 'my-grove',
+				source: { repository: 'my-repo' },
+				claude: false,
 			});
 		});
 

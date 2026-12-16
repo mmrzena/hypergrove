@@ -1,7 +1,7 @@
 import { Volume } from 'memfs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { findMainRepoRootSync, getMonorepoProjects } from '../utils.js';
+import { findCheckoutRootSync, findMainRepoRootSync, getMonorepoProjects } from '../utils.js';
 
 // Mock filesystem (mirrors the pattern used in service tests)
 let vol: Volume;
@@ -59,6 +59,27 @@ describe('getMonorepoProjects', () => {
 		const projects = await getMonorepoProjects('/does/not/exist');
 
 		expect(projects).toEqual([]);
+	});
+});
+
+describe('findCheckoutRootSync', () => {
+	beforeEach(() => {
+		vol = Volume.fromJSON({
+			'/repo/.git/HEAD': '',
+			'/repo/apps/web/x': '',
+			'/wt/.git': 'gitdir: /repo/.git/worktrees/wt',
+			'/wt/apps/web/x': '',
+			'/plain/x': '',
+		});
+	});
+
+	it('returns the main repository or the worktree a folder is in', () => {
+		expect(findCheckoutRootSync('/repo/apps/web')).toBe('/repo');
+		expect(findCheckoutRootSync('/wt/apps/web')).toBe('/wt');
+	});
+
+	it('returns undefined outside git', () => {
+		expect(findCheckoutRootSync('/plain')).toBeUndefined();
 	});
 });
 

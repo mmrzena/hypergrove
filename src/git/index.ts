@@ -1,4 +1,5 @@
 export {
+	findCheckoutRootSync,
 	findMainRepoRootSync,
 	getGitRoot,
 	getMonorepoProjects,

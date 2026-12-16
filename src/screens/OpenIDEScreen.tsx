@@ -2,8 +2,6 @@ import React, { useEffect, useState } from 'react';
 
 import { Box, Text, useInput } from 'ink';
 
-import path from 'path';
-
 import { useService } from '../di/index.js';
 import { useNavigation } from '../navigation/useNavigation.js';
 import { getIDEDisplayName, openIDEInPath, resolveIDEForPath } from '../services/index.js';
@@ -14,6 +12,7 @@ import {
 } from '../services/tokens.js';
 import type { IGroveConfigService } from '../storage/GroveConfigService.js';
 import type { IDEConfig, IDEType, Settings, Worktree } from '../storage/types.js';
+import { worktreeOpenPath } from '../utils/worktreePath.js';
 
 interface OpenIDEScreenProps {
 	groveId: string;
@@ -135,7 +134,7 @@ export function OpenIDEScreen({ groveId }: OpenIDEScreenProps) {
 			// If only one worktree, open IDE directly
 			if (metadata.worktrees.length === 1) {
 				const worktree = metadata.worktrees[0];
-				const targetPath = getWorktreePath(worktree);
+				const targetPath = worktreeOpenPath(worktree);
 				// Get the IDE config for this specific worktree (may be from .grove.json)
 				const { config } = await getIDEConfigForWorktree(
 					groveConfigService,
@@ -170,17 +169,6 @@ export function OpenIDEScreen({ groveId }: OpenIDEScreenProps) {
 		};
 	}, [groveId, goBack, grovesService, settingsService, groveConfigService]);
 
-	/**
-	 * Get the path to open in IDE for a worktree
-	 * For monorepos, returns the project folder path
-	 */
-	const getWorktreePath = (worktree: Worktree): string => {
-		if (worktree.projectPath) {
-			return path.join(worktree.worktreePath, worktree.projectPath);
-		}
-		return worktree.worktreePath;
-	};
-
 	const handleSelectAll = async () => {
 		if (!settings) {
 			setError('Settings not loaded');
@@ -191,7 +179,7 @@ export function OpenIDEScreen({ groveId }: OpenIDEScreenProps) {
 		let failedCount = 0;
 
 		for (const worktree of worktrees) {
-			const targetPath = getWorktreePath(worktree);
+			const targetPath = worktreeOpenPath(worktree);
 			// Get the IDE config for each worktree (may differ based on .grove.json)
 			const { config } = await getIDEConfigForWorktree(
 				groveConfigService,
@@ -226,7 +214,7 @@ export function OpenIDEScreen({ groveId }: OpenIDEScreenProps) {
 			return;
 		}
 
-		const targetPath = getWorktreePath(worktree);
+		const targetPath = worktreeOpenPath(worktree);
 		// Get the IDE config for this worktree (may be from .grove.json)
 		const { config, resolvedType } = await getIDEConfigForWorktree(
 			groveConfigService,

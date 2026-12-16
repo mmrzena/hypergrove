@@ -83,8 +83,9 @@ grove list --json
 grove status --json                              # grove/worktree info for the current directory
 
 # Create groves and worktrees (repo format: reponame or reponame.projectfolder)
-grove create "<grove-name>" <reponame>           # single-worktree grove
+grove create "<grove-name>" <reponame>           # single-worktree grove (in a terminal, then opens it)
 grove create "<grove-name>" --empty              # empty grove, add worktrees next
+grove new "<grove-name>" [reponame]              # short create; default repo (and monorepo project): the one you are in
 grove add-worktree <grove-id> "<name>" <reponame>
 grove add-worktree <grove-id> "<name>" --fork <worktree-id> [repo]   # branch off an existing worktree
 
@@ -103,13 +104,21 @@ Inside [Herdr](https://herdr.dev), the **Open in Herdr Space** worktree action o
 worktree as its own Herdr space (a sidebar entry), or switches to it when it is already
 open. The space's first tab runs `grove focus <grove>`, a Grove view of that one grove,
 and Grove's **Launch Claude** and **Open in Terminal** open their tabs in that space.
-Closing the worktree (or its grove) in Grove closes the space too.
+Closing the worktree (or its grove) in Grove closes the space too. When the worktree's space is
+already open (also one you renamed), the action reads **Switch to Herdr Space** and focuses it.
 
 - `grove focus [grove]` — open the UI on one grove (id or name). Without a grove it uses
   the grove the current folder is in; plain `grove` started inside a grove's folder does
   the same. It has no Sessions tab or agent summary, since Herdr's sidebar lists the agents.
   `G` switches to the full grove list. `--worktree <path>` selects that worktree on
   start.
+- `grove create "<name>" <reponame>` (or `grove new "<name>"`, which takes the repo and monorepo
+  project you are in) run in a terminal creates the grove and then opens
+  `grove focus` on it in the same tab. Inside Herdr it also renames the current space to the
+  grove name and makes it the worktree's space, so open a new space first: a space with other
+  tabs, or one that already is another worktree's space, is left alone. It opens Claude in a second tab of that space (`--no-claude` skips
+  it), and when you quit Grove there, the tab drops into a shell in the worktree. `--no-open` only creates it (the default when a script or agent runs the command);
+  `--open` forces it.
 
 The worktree detail shows commits ahead/behind the main branch, unpushed commits, the last
 commit, changed files, the MR's merge status and comments, whether it has a Herdr space, and

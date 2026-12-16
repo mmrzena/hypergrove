@@ -2,8 +2,6 @@ import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Box, Text, useInput } from 'ink';
 
-import path from 'path';
-
 import { useService } from '../../di/index.js';
 import {
 	agentSessionOpenLabel,
@@ -53,6 +51,7 @@ import { groveFocusCommand } from '../../utils/groveFocusCommand.js';
 import { parseAsanaTaskUrl } from '../../utils/index.js';
 import { openUrl } from '../../utils/links.js';
 import { formatWorktreeRepo } from '../../utils/worktreeLabel.js';
+import { worktreeOpenPath } from '../../utils/worktreePath.js';
 import { AgentSessionRow, DominantStatusCell } from '../AgentSessionIndicator.js';
 import { useAgentSessions } from '../AgentSessionsContext.js';
 import { AsanaReferenceCell } from '../AsanaReferenceCell.js';
@@ -440,16 +439,6 @@ function cachedStats(worktree: Worktree): Pick<WorktreeDetails, 'branch' | 'stat
 }
 
 /**
- * Get the path to open for a worktree (including project path for monorepos)
- */
-function getWorktreePath(worktree: Worktree): string {
-	if (worktree.projectPath) {
-		return path.join(worktree.worktreePath, worktree.projectPath);
-	}
-	return worktree.worktreePath;
-}
-
-/**
  * Get the effective IDE config for a worktree
  */
 async function getIDEConfigForWorktree(
@@ -780,7 +769,7 @@ export function GrovePanes({
 	// shows up as a tracked agent without the `--bg`/attach dance.
 	const handleOpenInClaude = () => {
 		const selected = worktreeDetails[selectedIndex].worktree;
-		const targetPath = getWorktreePath(selected);
+		const targetPath = worktreeOpenPath(selected);
 		beginLaunch(`Launching Claude in ${selected.repositoryName}…`, async () => {
 			const result = await sessionLauncherService.openSession(
 				targetPath,
@@ -801,7 +790,7 @@ export function GrovePanes({
 	// `claude --bg`, and persist its session id so a tracked session row appears.
 	const handleInstantClaude = () => {
 		const selected = worktreeDetails[selectedIndex].worktree;
-		const targetPath = getWorktreePath(selected);
+		const targetPath = worktreeOpenPath(selected);
 		beginLaunch(`Opening prompt editor for ${selected.repositoryName}…`, async () => {
 			const result = await backgroundSessionService.launchInstantSession(
 				targetPath,
@@ -829,7 +818,7 @@ export function GrovePanes({
 		if (!asanaPlugin || reference?.type !== 'asana') {
 			return;
 		}
-		const targetPath = getWorktreePath(selected);
+		const targetPath = worktreeOpenPath(selected);
 		returnToDetail();
 		setLaunchingMessage(`Fetching Asana task for ${selected.repositoryName}…`);
 		asanaPlugin
@@ -869,7 +858,7 @@ export function GrovePanes({
 		if (!asanaPlugin || reference?.type !== 'asana') {
 			return;
 		}
-		const targetPath = getWorktreePath(selected);
+		const targetPath = worktreeOpenPath(selected);
 		returnToDetail();
 		setLaunchingMessage(`Fetching Asana task for ${selected.repositoryName}…`);
 		asanaPlugin
@@ -901,7 +890,7 @@ export function GrovePanes({
 		const verb = session.kind === 'background' ? 'Attaching to' : 'Resuming';
 		beginLaunch(`${verb} Claude in ${selected.repositoryName}…`, async () => {
 			const result = await openAgentSession(session, {
-				workingDir: getWorktreePath(selected),
+				workingDir: worktreeOpenPath(selected),
 				repositoryPath: selected.repositoryPath,
 				projectPath: selected.projectPath,
 				groveName,
@@ -951,7 +940,7 @@ export function GrovePanes({
 		}
 
 		const selectedWorktree = worktreeDetails[selectedIndex].worktree;
-		const targetPath = getWorktreePath(selectedWorktree);
+		const targetPath = worktreeOpenPath(selectedWorktree);
 		const result = openTerminalInPath(targetPath, terminalId, settings.terminalConfigs?.[terminalId]);
 		returnToDetail();
 		if (result.success) {
@@ -964,7 +953,7 @@ export function GrovePanes({
 	const handleOpenHerdrSpace = () => {
 		const worktree = worktreeDetails[selectedIndex].worktree;
 		const result = openWorktreeSpace(worktree, {
-			cwd: getWorktreePath(worktree),
+			cwd: worktreeOpenPath(worktree),
 			command: groveFocusCommand(groveId, worktree.worktreePath),
 			label: groveName,
 		});
@@ -973,7 +962,7 @@ export function GrovePanes({
 			setError(result.message);
 			return;
 		}
-		if (result.created) {
+		if (result.save) {
 			try {
 				groveService.setWorktreeHerdrSpace(groveId, worktree.worktreePath, result.workspaceId);
 			} catch {
@@ -986,7 +975,7 @@ export function GrovePanes({
 	const handleOpenInIDE = async () => {
 		const settings = settingsService.readSettings();
 		const selectedWorktree = worktreeDetails[selectedIndex].worktree;
-		const targetPath = getWorktreePath(selectedWorktree);
+		const targetPath = worktreeOpenPath(selectedWorktree);
 
 		// Get the IDE config for this worktree
 		const { config, resolvedType } = await getIDEConfigForWorktree(
@@ -1106,15 +1095,16 @@ export function GrovePanes({
 	// Worktree action options (dynamically built based on worktree state)
 	const selectedWorktree = worktreeDetails[selectedIndex]?.worktree;
 	const isSelectedWorktreeClosed = selectedWorktree?.closed === true;
+	const selectedSpace = selectedWorktree && spaceOf(selectedWorktree);
 
 	// Non-Claude worktree actions; Claude rows are rendered above them (see renderDetailBody).
 	const worktreeActions = isSelectedWorktreeClosed
 		? []
 		: [
-				...(isInsideHerdr()
+				...(isInsideHerdr() && selectedSpace !== 'here'
 					? [
 							{
-								label: 'Open in Herdr Space',
+								label: selectedSpace ? 'Switch to Herdr Space' : 'Open in Herdr Space',
 								action: handleOpenHerdrSpace,
 							},
 						]

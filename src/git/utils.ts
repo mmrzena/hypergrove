@@ -83,6 +83,21 @@ export async function getGitRoot(cwd?: string): Promise<string | null> {
 }
 
 /**
+ * The checkout `dir` is in: the nearest folder up from it with a `.git` entry (a main repository
+ * or a linked worktree), or undefined outside git.
+ */
+export function findCheckoutRootSync(dir: string): string | undefined {
+	for (let current = path.resolve(dir); ; current = path.dirname(current)) {
+		if (fs.existsSync(path.join(current, '.git'))) {
+			return current;
+		}
+		if (path.dirname(current) === current) {
+			return undefined;
+		}
+	}
+}
+
+/**
  * Synchronously find the main git repository root by walking up the directory
  * tree from startDir looking for a `.git` entry.
  *
@@ -95,33 +110,18 @@ export async function getGitRoot(cwd?: string): Promise<string | null> {
  * Returns the absolute repo root, or undefined when no git repo is found.
  */
 export function findMainRepoRootSync(startDir: string): string | undefined {
-	let currentDir = path.resolve(startDir);
-	const root = path.parse(currentDir).root;
-
-	// Walk up including the filesystem root.
-	for (;;) {
-		const gitPath = path.join(currentDir, '.git');
-		try {
-			const stats = fs.statSync(gitPath);
-			if (stats.isDirectory()) {
-				// Main repository: the directory containing .git is the root.
-				return currentDir;
-			}
-			if (stats.isFile()) {
-				// Linked worktree: resolve back to the main repository root.
-				return resolveMainRootFromWorktreeGitFile(gitPath) ?? currentDir;
-			}
-		} catch {
-			// .git does not exist here; keep walking up.
-		}
-
-		if (currentDir === root) {
-			break;
-		}
-		currentDir = path.dirname(currentDir);
+	const checkout = findCheckoutRootSync(startDir);
+	if (!checkout) {
+		return undefined;
 	}
-
-	return undefined;
+	const gitPath = path.join(checkout, '.git');
+	try {
+		return fs.statSync(gitPath).isFile()
+			? (resolveMainRootFromWorktreeGitFile(gitPath) ?? checkout)
+			: checkout;
+	} catch {
+		return checkout;
+	}
 }
 
 /**
